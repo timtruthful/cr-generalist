@@ -11,7 +11,7 @@ from cr_generalist.layout import Layout
 from cr_generalist.stats import STAT_NAMES
 
 HEADER = {
-    "seat": 1, "enemy_play_card": 3, "enemy_play_cast": 3, "enemy_play_form": 3,
+    "tick": 1, "seat": 1, "enemy_play_card": 3, "enemy_play_cast": 3, "enemy_play_form": 3,
     "enemy_play_ticks": 3, "enemy_play_x": 3, "enemy_play_y": 3, "enemy_play_kind": 3,
     "enemy_play_flags": 3, "enemy_play_point_ticks": 3, "elixir": 1, "elixir_reserved": 1,
     "enemy_elixir": 1, "hand_form": 4, "hand_card": 4, "hand_cost": 4, "hand_pending": 4,

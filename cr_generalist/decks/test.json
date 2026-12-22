@@ -1,0 +1,25 @@
+{
+  "about": "Decks never trained on, to measure play on unseen decks. The scheduler refuses every training deck that shares more than 5 cards with one of these.",
+  "decks": [
+    {"id": "test-lava-loon", "core": "LavaHound", "cards": ["Barbarians", "Zap", "Balloon", "LavaHound", "MegaMinion", "Tombstone", "Fireball", "SkeletonBalloon"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-golem-dragon", "core": "Golem", "cards": ["BabyDragon", "Skeletons", "MegaMinion", "Golem", "DarkWitch", "Tornado", "Lightning", "BarbLog"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-royal-giant-monk", "core": "RoyalGiant", "cards": ["RoyalGiant", "Hunter", "Monk", "Fisherman", "Lightning", "Log", "IceSpirits", "RoyalDelivery"], "forms": ["evolution", "evolution"]},
+    {"id": "test-hog-quake", "core": "HogRider", "cards": ["Skeletons", "Tesla", "Knight", "HogRider", "Earthquake", "ElectroSpirit", "Log", "Princess"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-giant-double-prince", "core": "Giant", "cards": ["Musketeer", "Zap", "Giant", "Prince", "DarkPrince", "MegaMinion", "Arrows", "Miner"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-giant-graveyard", "core": "Giant", "cards": ["BabyDragon", "Skeletons", "Giant", "Graveyard", "Musketeer", "Arrows", "Snowball", "GoblinHut"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-splashyard", "core": "Graveyard", "cards": ["BabyDragon", "Knight", "IceWizard", "Graveyard", "Poison", "Tornado", "BarbLog", "BombTower"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-lumber-loon", "core": "Balloon", "cards": ["RageBarbarian", "BabyDragon", "Balloon", "Tornado", "InfernoTower", "Arrows", "MegaMinion", "GoblinGang"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-mega-knight-bait", "core": "MegaKnight", "cards": ["MegaKnight", "GoblinBarrel", "GoblinGang", "Princess", "InfernoDragon", "Miner", "Zap", "SkeletonArmy"], "forms": ["evolution", "evolution"]},
+    {"id": "test-ghost-ram", "core": "BattleRam", "cards": ["BattleRam", "Ghost", "ElectroWizard", "Assassin", "Poison", "Zap", "DarkPrince", "RageBarbarian"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-ice-bow", "core": "Xbow", "cards": ["Skeletons", "Tesla", "IceWizard", "Xbow", "Tornado", "Rocket", "Log", "Knight"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-mortar-hog", "core": "Mortar", "cards": ["Mortar", "Archer", "Knight", "HogRider", "ElectroSpirit", "Log", "Earthquake", "GoblinGang"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-fireball-hogs", "core": "RoyalHogs", "cards": ["RoyalHogs", "Zap", "Musketeer", "Fireball", "Tombstone", "MovingCannon", "BarbLog", "GoblinDemolisher"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-wall-breakers", "core": "Wallbreakers", "cards": ["Wallbreakers", "Princess", "Knight", "Miner", "BombTower", "ElectroSpirit", "Log", "Poison"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-minion-giant-ghost", "core": "MinionGiant", "cards": ["Tesla", "Ghost", "IceWizard", "MinionGiant", "Poison", "BarbLog", "GoblinGang", "FireSpirits"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-goblin-giant-witches", "core": "GoblinGiant", "cards": ["GoblinGiant", "Witch", "MegaMinion", "WitchMother", "Arrows", "Poison", "DartBarrell", "Skeletons"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-elixir-golem-dragon", "core": "ElixirGolem", "cards": ["BabyDragon", "Barbarians", "BarbLog", "ElixirGolem", "DarkWitch", "Tornado", "Arrows", "Rage"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-three-musketeers-ram", "core": "ThreeMusketeers", "cards": ["BattleRam", "Ghost", "MiniPekka", "ThreeMusketeers", "Elixir Collector", "Zap", "Miner", "GoblinGang"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-electro-giant-tower", "core": "ElectroGiant", "cards": ["ElectroGiant", "Zap", "MegaMinion", "Tornado", "Lightning", "BombTower", "GoblinGang", "DarkPrince"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "test-drill-king", "core": "GoblinDrill", "cards": ["GoblinDrill", "Archer", "SkeletonKing", "BombTower", "Fireball", "Log", "ElectroSpirit", "RoyalDelivery"], "forms": ["evolution", "evolution"]}
+  ]
+}

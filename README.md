@@ -2,7 +2,7 @@
 
 One policy that plays any Clash Royale deck against any deck, in the [crforge](https://github.com/voonhous/crforge) simulator: imitation first, then reinforcement learning.
 
-The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network and left-right mirroring; there is no training yet.
+The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network, left-right mirroring and the generator of teacher games to imitate; there is no training yet.
 
 Work is tracked in this repository's issues and pull requests.
 
@@ -58,5 +58,36 @@ log_prob = out.policy.log_prob(actions)
 mirror = Mirror(layout, table)
 obs, masks, actions, mirrored = mirror.game(obs, masks, actions, probability=0.5, rng=rng)
 ```
+
+### Recording teacher games
+
+`scripts/generate_games.py` lets teacher bots play each other and records what each seat saw and did ([0002](docs/adr/0002-imitate-towerbench-bots.md)). No bot, weights or game is in this repository. A config file outside it lists the teachers; [configs/generate.example.toml](configs/generate.example.toml) explains each setting, and `cr_generalist/teachers.py` what an adapter must offer.
+
+```sh
+python scripts/generate_games.py config.toml --plan       # what would be played, and its coverage
+python scripts/generate_games.py config.toml --games 300  # a trial: the schedule's first 300 games
+python scripts/generate_games.py config.toml              # the rest
+python scripts/report_games.py games                      # what a folder of games holds
+```
+
+- **Run it in a sandbox without network.** Bots are other people's programs. They need to read the build, the tables and their own files, and to write to the output folder only.
+- **It can be stopped at any time.** The same command goes on with exactly the missing games. In the output folder, `touch stop` ends it, `touch pause` makes it idle until the file is removed, and `status.txt` says how far it is. Only the games in play are lost.
+- **It keeps out of the way.** It idles when the GPU gets hot, works only a share of the time if told to (`work_share`), and stops when the disk fills up. If the output is on a virtual disk, name the disk below it in `also_watch`: a virtual disk may claim more free space than there is.
+- **Any first part of the schedule is a balanced sample of the whole**, and more games can be asked for later.
+- Matches follow [TowerBench's rules](https://github.com/ofthevalley/towerbench-eval/blob/main/docs/spec.md): a decision every 5 ticks, plays that run 20 ticks later, level 11, each teacher shown its own seat alone.
+
+`cr_generalist/games.py` describes the file format and reads it:
+
+```python
+from cr_generalist.games import game_files, read_game
+
+for path in game_files("games"):
+    game = read_game(path)
+    for seat, about in zip(game.seats, game.meta["seats"]):
+        seat.observations, seat.masks, seat.actions   # and p_act, p_option, p_tile where given
+        about["weight"]                               # of this teacher on this deck
+```
+
+The 20 decks in `cr_generalist/decks/test.json` are never trained on: each differs in at least 3 cards from every deck the generator plays, swapped ones included.
 
 For simulator research only. Not affiliated with or endorsed by Supercell.

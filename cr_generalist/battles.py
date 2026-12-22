@@ -27,8 +27,9 @@ def _folder(variable: str) -> Path:
     return Path(value)
 
 
-def open_battles(count: int, threads: int = 1, *, jvm_args=None, **config):
-    """A ``VectorBattle`` of Ladder battles; ``config`` goes to crforge's ``LadderConfig``."""
+def open_battles(count: int, threads: int = 1, *, jvm_args=None, fields=False, **config):
+    """A ``VectorBattle`` of Ladder battles; ``config`` goes to crforge's ``LadderConfig``, and
+    ``fields`` asks for its field export."""
     if jvm_args is None:
         jvm_args = ["-Xmx700m", "-XX:+UseSerialGC", f"-XX:ActiveProcessorCount={threads}"]
     install, tables = _folder("CRFORGE_INSTALL"), _folder("CRFORGE_TABLES")
@@ -45,4 +46,5 @@ def open_battles(count: int, threads: int = 1, *, jvm_args=None, **config):
         tables=tables,
         config=LadderConfig(**config),
         jvm_args=list(jvm_args),
+        fields=fields,
     )

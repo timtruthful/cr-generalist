@@ -1,0 +1,26 @@
+{
+  "about": "The 20 popular decks the teachers play. The first cards hold the forms, in order.",
+  "source": "https://github.com/ofthevalley/towerbench-eval (MIT), snapshot 17.456.261213-20261219",
+  "decks": [
+    {"id": "royal-hogs", "core": "RoyalHogs", "cards": ["ArcherQueen", "RoyalHogs", "Cannon", "Earthquake", "IceSpirits", "Log", "RoyalDelivery", "Skeletons"], "forms": ["evolution", "evolution"]},
+    {"id": "bridge-spam", "core": "BattleRam", "cards": ["BattleRam", "RageBarbarian", "Bowler", "Arrows", "Assassin", "GiantSkeleton", "MiniSparkys", "WitchMother"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "bait", "core": "GoblinBarrel", "cards": ["GoblinBarrel", "Princess", "Knight", "GoblinGang", "IceSpirits", "InfernoTower", "Log", "Rocket"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "hog-rider", "core": "HogRider", "cards": ["Cannon", "Skeletons", "Musketeer", "Fireball", "HogRider", "IceGolemite", "IceSpirits", "Log"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "golem", "core": "Golem", "cards": ["InfernoDragon", "SkeletonArmy", "DarkWitch", "GoblinCurse", "Golem", "Miner", "SkeletonKing", "Zap"], "forms": ["evolution", "evolution"]},
+    {"id": "graveyard", "core": "Graveyard", "cards": ["FirespiritHut", "Knight", "IceWizard", "BarbLog", "GoblinHut", "Graveyard", "Poison", "Skeletons"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "x-bow", "core": "Xbow", "cards": ["Archer", "Tesla", "Knight", "ElectroSpirit", "Fireball", "Log", "Skeletons", "Xbow"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "minion-giant", "core": "MinionGiant", "cards": ["ArcherQueen", "Cannon", "Knight", "Skeletons", "ElectroSpirit", "MinionGiant", "Lightning", "Log"], "forms": ["evolution", "evolution"]},
+    {"id": "goblin-drill", "core": "GoblinDrill", "cards": ["GoblinDrill", "Snowball", "Knight", "FireSpirits", "GoblinDemolisher", "Poison", "Skeletons", "Tesla"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "elixir-golem", "core": "ElixirGolem", "cards": ["SkeletonArmy", "Witch", "Arrows", "DarkWitch", "ElixirGolem", "GoblinCurse", "Lightning", "SkeletonKing"], "forms": ["evolution", "evolution"]},
+    {"id": "mega-knight", "core": "MegaKnight", "cards": ["ArcherQueen", "MegaKnight", "Arrows", "Assassin", "GoblinGang", "Prince", "Wallbreakers", "Zap"], "forms": ["evolution", "evolution"]},
+    {"id": "mortar", "core": "Mortar", "cards": ["Mortar", "SkeletonBalloon", "IceWizard", "BarbLog", "Fireball", "GoblinGang", "MovingCannon", "Rascals"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "lava-hound", "core": "LavaHound", "cards": ["BabyDragon", "Zap", "MegaMinion", "Barbarians", "DarkMagic", "DartBarrell", "LavaHound", "Tombstone"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "royal-giant", "core": "RoyalGiant", "cards": ["Ghost", "RoyalGiant", "BarbLog", "ElectroSpirit", "Fireball", "Fisherman", "Hunter", "Skeletons"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "electro-giant", "core": "ElectroGiant", "cards": ["BabyDragon", "ElectroGiant", "Bowler", "BarbLog", "GoblinHut", "Lightning", "Tornado", "WitchMother"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "balloon", "core": "Balloon", "cards": ["Musketeer", "Skeletons", "Balloon", "BarbLog", "BombTower", "IceGolemite", "Miner", "Snowball"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "goblin-giant", "core": "GoblinGiant", "cards": ["GoblinGiant", "Zap", "MiniPekka", "DarkPrince", "ElectroWizard", "Heal", "Rage", "ZapMachine"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "three-musketeers", "core": "ThreeMusketeers", "cards": ["Knight", "AngryBarbarians", "Archer", "ThreeMusketeers", "Monk", "Elixir Collector", "Rage", "Heal"], "forms": ["evolution", "evolution"]},
+    {"id": "miner", "core": "Miner", "cards": ["Skeletons", "Tesla", "DarkPrince", "Miner", "ElectroSpirit", "Rocket", "Log", "RoyalDelivery"], "forms": ["evolution", "evolution", "hero"]},
+    {"id": "giant", "core": "Giant", "cards": ["Witch", "AngryBarbarians", "Giant", "MiniPekka", "Elixir Collector", "Arrows", "Rage", "Heal"], "forms": ["evolution", "evolution", "hero"]}
+  ]
+}

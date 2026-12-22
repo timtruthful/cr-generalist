@@ -1,0 +1,37 @@
+# Copy this out of the repository and fill it in. Paths are relative to the config file.
+
+[run]
+games = 20000
+seed = 1
+output = "games"
+crforge = "v16.635.13-range-16.635.10-16.635.13"  # the release tag of the build
+data_version = "16.635.8"
+battles = 4     # side by side: more is faster on a GPU, and loses more when the run is killed
+threads = 3     # OMP_NUM_THREADS for the teachers
+
+[mix]
+swapped = 0.2             # games on decks with 1 to 3 cards swapped
+more_random = 0.2         # games in which teachers that give probabilities play more randomly
+temperature_factor = 2.0  # times the author's temperature, in those games
+half_rating = 100         # so many rating points below the best on a deck halve the weight
+least_share = 0.05        # of a deck's games, for every teacher
+
+[limits]
+hot_c = 85        # idle when the GPU reaches this; false plays without watching it
+cool_c = 75       # and go on at this
+work_share = 1.0  # 0.5 works half of the time: half the load, half the speed
+nice = 10         # how far it steps back for other programs
+free_gb = 30      # stop when the disk has less free
+also_watch = []   # more folders whose disks must keep that much free
+
+[[teachers]]
+name = "my-bot"
+path = "adapters"           # the folder the module is in, outside this repository
+open = "my_bot:make"        # make(weights=..., temperature=..., **args) returns a Teacher
+weights = "weights/my-bot.onnx"
+temperature = 0.25          # the author's own setting
+probabilities = true        # does the adapter give them?
+license = "MIT"
+rating = 1500               # overall, for a deck without a rating of its own
+ratings = { golem = 1535, hog-rider = 1400 }
+args = {}

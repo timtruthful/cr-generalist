@@ -16,7 +16,10 @@ dev = ["pytest>=8", "ruff>=0.6"]
 crforge = ["jpype1>=1.5,<2", "gymnasium>=1.0,<2", "pettingzoo>=1.24,<2"]
 
 [tool.setuptools]
-packages = ["cr_generalist"]
+packages = ["cr_generalist", "cr_generalist.decks"]
+
+[tool.setuptools.package-data]
+"cr_generalist.decks" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

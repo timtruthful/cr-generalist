@@ -56,6 +56,8 @@ LEVEL = 11
 MASK_VERSION = 2
 MAX_DECISIONS = 1300
 """a guard: 180 s and 120 s of overtime are 1,200 decisions, and the clock starts a little late"""
+USUAL_DECISIONS = 950
+"""in a game, to count what is under way in the speed"""
 ATTEMPTS = 2
 """how often a game is tried, with another seed each time, before it is given up"""
 FULL_ELIXIR = 0.98
@@ -528,8 +530,10 @@ class Generator:
         done = self.done_before + self.finished
         total = self.config.games - self.given_up
         worked = max(time.monotonic() - self._started - self.pace.idle_seconds, 1e-3) / 3600
-        under_way = sum(len(live.seats[0].actions) for live in self.live if live.game) / 800
-        speed = (self.finished + under_way) / worked
+        under_way = (
+            sum(len(live.seats[0].actions) for live in self.live if live.game) / USUAL_DECISIONS
+        )
+        speed = (self.finished + len(self._writing) + under_way) / worked
         state = f"ended ({ended})" if ended else f"idle ({self.pace.idle})" if self.pace.idle else (
             "playing")  # fmt: skip
         parts = [

@@ -11,3 +11,9 @@ One file per decision: `NNNN-short-title.md`, numbered in order. A decision that
 | [0005](0005-towerbench-bots-usable.md) | Bots submitted to TowerBench may be used | Accepted |
 | [0006](0006-crforge-release-level-11-full-scope.md) | Newest crforge release, level 11, everything in scope | Accepted |
 | [0007](0007-record-the-whole-process.md) | Record how the model was made, not only what it is | Accepted |
+| [0008](0008-card-representation.md) | Cards as a learned vector per name, real stats and a form correction | Accepted |
+| [0009](0009-board-reading.md) | Compare units with each other, then place them on a map | Accepted |
+| [0010](0010-memory.md) | LSTM memory, with the current situation sent around it | Accepted |
+| [0011](0011-action-steps.md) | Act or wait first, then the card, then the tile | Accepted |
+| [0012](0012-training-only-privileged-value.md) | The value may see the enemy's hand and elixir during training | Accepted |
+| [0013](0013-size-target.md) | Aim for about 15M parameters | Accepted |

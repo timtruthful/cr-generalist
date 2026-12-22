@@ -10,3 +10,4 @@ One file per decision: `NNNN-short-title.md`, numbered in order. A decision that
 | [0004](0004-ppo-after-imitation.md) | PPO self-play after imitation | Accepted |
 | [0005](0005-towerbench-bots-usable.md) | Bots submitted to TowerBench may be used | Accepted |
 | [0006](0006-crforge-release-level-11-full-scope.md) | Newest crforge release, level 11, everything in scope | Accepted |
+| [0007](0007-record-the-whole-process.md) | Record how the model was made, not only what it is | Accepted |

@@ -2,6 +2,10 @@
 
 Files in the run's folder steer it from outside: ``stop`` ends the run cleanly and ``pause`` makes
 it idle until the file is removed. Ctrl-C and a kill signal end it like ``stop`` does.
+
+The GPU is held near a target temperature by short rests between steps, not by letting it swing
+between two limits: a proportional-integral controller sets the share of the time that is worked.
+Only a card that gets hotter all the same is stopped until it has cooled.
 """
 
 from __future__ import annotations
@@ -17,12 +21,14 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class Limits:
-    hot_c: float | None = 85.0
+    hot_c: float | None = 88.0
     """the GPU temperature that makes the run idle; None plays without looking"""
-    cool_c: float = 75.0
+    cool_c: float = 82.0
     """the temperature it goes on at"""
+    target_c: float | None = 84.0
+    """the GPU temperature that rests between steps hold it at; None makes no such rests"""
     work_share: float = 1.0
-    """the share of the time it works, the rest it sleeps: 0.5 halves the load and the speed"""
+    """the most of the time it works, the rest it sleeps: 0.5 halves the load and the speed"""
     nice: int = 10
     """how far it steps back for other programs, 0 to 19"""
     free_gb: float = 30.0
@@ -35,6 +41,8 @@ class Limits:
             raise ValueError("work_share is above 0 and at most 1")
         if self.hot_c is not None and self.cool_c >= self.hot_c:
             raise ValueError("cool_c must be below hot_c")
+        if None not in (self.hot_c, self.target_c) and self.target_c >= self.hot_c:
+            raise ValueError("target_c must be below hot_c")
 
 
 def gpu_temperature() -> float | None:
@@ -49,6 +57,33 @@ def gpu_temperature() -> float | None:
         return None
 
 
+class Thermostat:
+    """The share of the time to work that settles a GPU at a temperature."""
+
+    LEAST = 0.15
+    PER_DEGREE = 0.04
+    """what each degree off the target changes at once"""
+    PER_DEGREE_SECOND = 0.0015
+    """what it changes for every second it lasts"""
+
+    def __init__(self, target: float, most: float = 1.0):
+        self.target, self.most, self.least = target, most, min(self.LEAST, most)
+        # Below full speed, so that it eases off on the way up, some degrees before the target.
+        self._base = 0.75 * most
+        self.share = most
+
+    def read(self, degrees: float, seconds: float) -> float:
+        """The share after a reading, ``seconds`` after the one before."""
+        off = self.target - degrees
+        wanted = self._base + self.PER_DEGREE * off
+        # At a bound, being off further must not pile up: it would take as long to undo.
+        if not (wanted > self.most and off > 0) and not (wanted < self.least and off < 0):
+            self._base += self.PER_DEGREE_SECOND * off * min(seconds, 10.0)
+            self._base = min(max(self._base, self.least), self.most)
+        self.share = min(max(self._base + self.PER_DEGREE * off, self.least), self.most)
+        return self.share
+
+
 class Pace:
     """Ask :meth:`wait` between decisions: it sleeps as long as needed and says when to stop."""
 
@@ -60,7 +95,7 @@ class Pace:
         temperature: Callable[[], float | None] = gpu_temperature,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
-        look_every: float = 5.0,
+        look_every: float = 2.0,
     ):
         self.folder, self.limits, self.look_every = Path(folder), limits, look_every
         self._temperature, self._clock, self._sleep = temperature, clock, sleep
@@ -69,7 +104,14 @@ class Pace:
         self.idle: str | None = None
         """why it idles, while it does"""
         self.idle_seconds = 0.0
+        self.rest_seconds = 0.0
+        """slept between steps, which is not idling"""
         self.degrees: float | None = None
+        self.share = limits.work_share
+        """of the time, what is worked now"""
+        self._thermostat = None
+        if limits.hot_c is not None and limits.target_c is not None:
+            self._thermostat = Thermostat(limits.target_c, limits.work_share)
         self._hot = False
         self._looked = float("-inf")
         self._woke = clock()
@@ -103,22 +145,32 @@ class Pace:
                 self._hot = self.degrees > limit if self._hot else self.degrees >= limit
                 if self._hot:
                     self.idle = self.idle or f"GPU at {self.degrees:.0f} C"
+                if self._thermostat is not None and not self.idle:
+                    since = self._clock() - self._looked
+                    self.share = self._thermostat.read(self.degrees, since)
         self._looked = self._clock()
 
     def wait(self, tell: Callable[[], None] = lambda: None) -> bool:
         """Sleeps while the run should idle (calling ``tell`` now and then) and for its share of
         rest. True to go on, False to stop."""
-        worked = self._clock() - self._woke
-        if self.limits.work_share < 1:
-            self._sleep(min(worked * (1 / self.limits.work_share - 1), 5.0))
-        if self._clock() - self._looked >= self.look_every:
+        stopped = self._clock()
+        worked, idled = stopped - self._woke, False
+        # Looked at before the rest: the end of a piece of work is when the card is hottest.
+        if stopped - self._looked >= self.look_every:
             self._look()
             since = self._clock()
             while self.idle and not self.reason:
+                idled = True
                 tell()
                 self._sleep(1.0 if self.idle == "pause file" else self.look_every)
                 self._look()
             self.idle_seconds += self._clock() - since
+        if self.share < 1 and not idled and not self.reason:
+            # The card rested while it was being looked at too.
+            rest = min(worked * (1 / self.share - 1), 5.0) - (self._clock() - stopped)
+            if rest > 0:
+                self._sleep(rest)
+            self.rest_seconds += self._clock() - stopped
         self._woke = self._clock()
         return self.reason is None
 

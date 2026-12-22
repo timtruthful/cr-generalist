@@ -197,8 +197,9 @@ def test_training_step_reaches_every_part():
     out = model.sequence(obs, masks, enemy_obs=obs.flip(0))
     log_p = out.policy.log_prob(any_actions(masks))
     (out.value.square().mean() - log_p.mean()).backward()
-    missing = [n for n, p in model.named_parameters() if p.grad is None or not p.grad.any()]
-    assert missing == []
+    missing = {n for n, p in model.named_parameters() if p.grad is None or not p.grad.any()}
+    # The same number added to every option changes no chance: its gradient is 0 but for rounding.
+    assert missing <= {"option.2.bias"}
     assert all(torch.isfinite(p.grad).all() for p in model.parameters())
 
 
@@ -239,3 +240,15 @@ def test_unknown_values_are_flags_not_amounts(model):
     again = model.encoder(torch.from_numpy(changed))
     assert torch.equal(seen.hand.numbers, again.hand.numbers)
     assert np.isfinite(seen.units.numbers.numpy()).all()
+
+
+def test_a_little_elixir_shows_where_it_completes_one(model):
+    """Between two decisions elixir moves by about 0.09. Read only as a share of the bar, that is
+    too faint to learn from at which amount a teacher acts."""
+    la = model.layout
+    obs = torch.from_numpy(synthetic.observations(la, 1)[0]).repeat(3, 1)
+    obs[:, la.one("elixir_reserved")] = 0
+    obs[:, la.one("elixir")] = torch.tensor([88_500, 89_400, 90_300], dtype=obs.dtype)
+    seen = model.encoder(obs).situation
+    assert (seen[1] - seen[0]).abs().max() > 0.05
+    assert (seen[2] - seen[1]).abs().max() == 1

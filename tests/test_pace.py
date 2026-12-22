@@ -55,7 +55,7 @@ def test_stop_works_while_paused(tmp_path):
 
 def test_cools_down_to_the_lower_limit(tmp_path):
     world, seen = World(85.0), []
-    pace = world.pace(tmp_path)
+    pace = world.pace(tmp_path, hot_c=85.0, cool_c=75.0, target_c=None)
     for nap, degrees in ((1, 80.0), (2, 76.0), (3, 75.0)):
         world.events[nap] = lambda degrees=degrees: setattr(world, "degrees", degrees)
     assert pace.wait(lambda: seen.append(pace.degrees))
@@ -92,3 +92,79 @@ def test_stops_when_the_disk_fills(tmp_path, monkeypatch):
     monkeypatch.setattr(module.shutil, "disk_usage", lambda place: usage)
     pace = World().pace(tmp_path, free_gb=30)
     assert not pace.wait() and "29.0 GB free" in pace.reason
+
+
+class Card(World):
+    """A GPU: its chip warms and cools in seconds, the metal around it in minutes."""
+
+    def __init__(self, room=35.0, chip=14.0, metal=48.0):
+        super().__init__()
+        self.room, self.gains = room, (chip, metal)
+        self.warm = [0.0, 15.0]
+
+    @property
+    def degrees(self):
+        return float(round(self.room + sum(self.warm)))  # it reads whole degrees
+
+    @degrees.setter
+    def degrees(self, value): ...
+
+    def _pass(self, seconds, working):
+        self.now += seconds
+        for i, (gain, time) in enumerate(zip(self.gains, (3.0, 90.0), strict=True)):
+            self.warm[i] += (gain * working - self.warm[i]) * min(seconds / time, 1.0)
+
+    def sleep(self, seconds):
+        self.naps.append(seconds)
+        self._pass(seconds, 0.0)
+
+    def run(self, pace, seconds, step=0.5):
+        """Works at full power whenever allowed; the readings at the end of each step."""
+        end, seen = self.now + seconds, []
+        while self.now < end:
+            self._pass(step, 1.0)
+            seen.append(self.degrees)
+            assert pace.wait()
+        return seen
+
+
+@pytest.mark.parametrize("room", [30.0, 38.0])
+@pytest.mark.parametrize("step", [0.05, 1.2])
+def test_settles_at_the_target_without_pausing(tmp_path, room, step):
+    card = Card(room)
+    pace = card.pace(tmp_path)
+    warming = card.run(pace, 600, step)
+    assert max(warming) < 88 and pace.idle_seconds == 0
+    settled = card.run(pace, 600, step)
+    assert abs(sum(settled) / len(settled) - 84) < 1.5
+    assert max(settled) - min(settled) <= 4
+    assert 0.5 < pace.share < 0.95 and max(card.naps) < 1.0
+
+
+def test_a_cool_card_is_not_held_back(tmp_path):
+    card = Card(room=15.0)
+    pace = card.pace(tmp_path)
+    card.run(pace, 300)
+    assert pace.share == 1 and max(card.run(pace, 300)) < 80
+
+
+def test_the_share_given_by_hand_stays_the_most(tmp_path):
+    card = Card(room=15.0)
+    pace = card.pace(tmp_path, work_share=0.4)
+    card.run(pace, 300)
+    assert pace.share == pytest.approx(0.4)
+
+
+def test_a_card_too_hot_for_rests_is_paused(tmp_path):
+    card = Card()
+    pace = card.pace(tmp_path)
+    card.run(pace, 300)
+    card.room, seen = 60.0, []  # something covers the fan
+    card._pass(10, 1.0)
+    pace.wait(lambda: seen.append(card.degrees) or setattr(card, "room", 38.0))
+    assert seen[0] >= 88 and card.degrees <= 82
+
+
+def test_the_target_is_below_the_pause():
+    with pytest.raises(ValueError, match="target_c"):
+        Limits(target_c=88.0)

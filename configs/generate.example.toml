@@ -17,9 +17,10 @@ half_rating = 100         # so many rating points below the best on a deck halve
 least_share = 0.05        # of a deck's games, for every teacher
 
 [limits]
-hot_c = 85        # idle when the GPU reaches this; false plays without watching it
-cool_c = 75       # and go on at this
-work_share = 1.0  # 0.5 works half of the time: half the load, half the speed
+target_c = 84     # short rests between decisions hold the GPU here; false makes none
+hot_c = 88        # idle when it reaches this all the same; false plays without watching it
+cool_c = 82       # and go on at this
+work_share = 1.0  # at most: 0.5 works half of the time, half the load and half the speed
 nice = 10         # how far it steps back for other programs
 free_gb = 30      # stop when the disk has less free
 also_watch = []   # more folders whose disks must keep that much free

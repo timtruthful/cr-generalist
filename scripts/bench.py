@@ -14,6 +14,7 @@ Needs CRFORGE_INSTALL, CRFORGE_TABLES and CARD_TABLE (see the README).
 import argparse
 import os
 import resource
+import tempfile
 import time
 from functools import partial
 
@@ -23,6 +24,7 @@ import torch
 from cr_generalist.battles import open_battles
 from cr_generalist.cardtable import CardTable
 from cr_generalist.config import PRESETS, preset
+from cr_generalist.gpu import add_limits, pace_of
 from cr_generalist.layout import Layout
 from cr_generalist.model import Model
 
@@ -56,8 +58,12 @@ def record(battles_count: int, steps: int, table: CardTable, seed: int = 0):
 
 
 class Meter:
-    def __init__(self, device: torch.device):
-        self.device, self.cuda = device, device.type == "cuda"
+    def __init__(self, device: torch.device, pace):
+        self.device, self.cuda, self.pace = device, device.type == "cuda", pace
+
+    def wait(self):
+        if not self.pace.wait():
+            raise SystemExit(f"stopped: {self.pace.reason}")
 
     def reset(self):
         if self.cuda:
@@ -77,7 +83,10 @@ class Meter:
 
 
 def timed(meter: Meter, seconds: float, run) -> float:
-    """Runs a second in, after one run to warm up."""
+    """Runs a second in, after one run to warm up. It waits for the GPU to be cool enough before,
+    not in between: these few seconds are the network's speed, not that of a long run (which
+    bench_training.py measures)."""
+    meter.wait()
     run()
     start, count = meter.now(), 0
     while count < 2 or meter.now() - start < seconds:
@@ -153,6 +162,7 @@ def main():
     parser.add_argument("--play-batches", type=int, nargs="+", default=[1, 16])
     parser.add_argument("--seconds", type=float, default=3, help="measured for each line")
     parser.add_argument("--card-table", default=os.environ.get("CARD_TABLE"))
+    add_limits(parser)
     args = parser.parse_args()
     device = torch.device(args.device)
     amps = args.amp or (["off", "float16"] if device.type == "cuda" else ["off"])
@@ -171,12 +181,13 @@ def main():
             for part, side in ((obs, seat), (masks, seat), (actions, seat), (obs, 1 - seat))
         )
 
-    meter = Meter(device)
-    for name in args.preset:
-        model = Model(preset(name), layout, table).to(device)
-        print(f"\n{name}: {model.parameter_counts()['total']:,} parameters")
-        for amp in amps:
-            measure(args, model, batch, meter, amp)
+    with tempfile.TemporaryDirectory() as folder:
+        meter = Meter(device, pace_of(args, folder, device))
+        for name in args.preset:
+            model = Model(preset(name), layout, table).to(device)
+            print(f"\n{name}: {model.parameter_counts()['total']:,} parameters")
+            for amp in amps:
+                measure(args, model, batch, meter, amp)
 
 
 if __name__ == "__main__":

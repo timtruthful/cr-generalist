@@ -212,8 +212,15 @@ class Encoder(nn.Module):
             for tower in ("king", "left", "right"):
                 hp, most = h[f"{side}_{tower}_hp"], h[f"{side}_{tower}_max_hp"]
                 parts += [hp / most.clamp(min=1), hp / _HP, (hp > 0).float()]
+        # Between two decisions elixir moves by a hundredth of the bar. When it matters is often one
+        # exact amount, so the whole elixir and the part of the next are given apart as well.
+        fine = []
+        for amount in (h["elixir"], h["elixir"] - h["elixir_reserved"]):
+            amount = amount.clamp(min=0)
+            parts.append((amount % la.scales["elixir_scale"]) / la.scales["elixir_scale"])
+            fine.append(_one_hot(amount // la.scales["elixir_scale"], la.max_elixir + 1))
         kinds = _one_hot(h["section_type"], la.section_types)
-        return torch.cat([torch.stack(parts, -1), kinds], -1)
+        return torch.cat([torch.stack(parts, -1), kinds, *fine], -1)
 
     def _hand(self, h: dict[str, Tensor]) -> Slots:
         la = self.layout

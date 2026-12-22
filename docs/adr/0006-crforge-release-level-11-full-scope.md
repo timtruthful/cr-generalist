@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-22
+- Correction (2026-12-23): the full release tag is `v16.635.13-range-16.635.10-16.635.13`; the short form `v16.635.13` used below does not resolve. The decision is unchanged.
 
 ## Context
 

@@ -8,3 +8,5 @@ One file per decision: `NNNN-short-title.md`, numbered in order. A decision that
 | [0002](0002-imitate-towerbench-bots.md) | Imitation data from TowerBench bots playing each other | Accepted |
 | [0003](0003-per-deck-rating-weights.md) | Weight imitation games by the bot's per-deck rating | Accepted |
 | [0004](0004-ppo-after-imitation.md) | PPO self-play after imitation | Accepted |
+| [0005](0005-towerbench-bots-usable.md) | Bots submitted to TowerBench may be used | Accepted |
+| [0006](0006-crforge-release-level-11-full-scope.md) | Newest crforge release, level 11, everything in scope | Accepted |

@@ -2,7 +2,7 @@
 
 One policy that plays any Clash Royale deck against any deck, in the [crforge](https://github.com/voonhous/crforge) simulator: imitation first, then reinforcement learning.
 
-The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network, left-right mirroring and the generator of teacher games to imitate; there is no training yet.
+The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network, left-right mirroring, the generator of teacher games and the training that imitates them; there are no trained weights yet.
 
 Work is tracked in this repository's issues and pull requests.
 
@@ -72,7 +72,7 @@ python scripts/report_games.py games                      # what a folder of gam
 
 - **Run it in a sandbox without network.** Bots are other people's programs. They need to read the build, the tables and their own files, and to write to the output folder only.
 - **It can be stopped at any time.** The same command goes on with exactly the missing games. In the output folder, `touch stop` ends it, `touch pause` makes it idle until the file is removed, and `status.txt` says how far it is. Only the games in play are lost.
-- **It keeps out of the way.** It idles when the GPU gets hot, works only a share of the time if told to (`work_share`), and stops when the disk fills up. If the output is on a virtual disk, name the disk below it in `also_watch`: a virtual disk may claim more free space than there is.
+- **It keeps out of the way.** Short rests hold the GPU near a target temperature, it idles if the card gets hotter all the same, works only a share of the time if told to (`work_share`), and stops when the disk fills up. If the output is on a virtual disk, name the disk below it in `also_watch`: a virtual disk may claim more free space than there is.
 - **Any first part of the schedule is a balanced sample of the whole**, and more games can be asked for later.
 - Matches follow [TowerBench's rules](https://github.com/ofthevalley/towerbench-eval/blob/main/docs/spec.md): a decision every 5 ticks, plays that run 20 ticks later, level 11, each teacher shown its own seat alone.
 
@@ -89,5 +89,24 @@ for path in game_files("games"):
 ```
 
 The 20 decks in `cr_generalist/decks/test.json` are never trained on: each differs in at least 3 cards from every deck the generator plays, swapped ones included.
+
+### Training on recorded games
+
+The first version copies the teachers' recorded games: no self-play and no reward.
+
+```sh
+python scripts/overfit.py --folder /tmp/overfit          # can it learn a few battles by heart?
+python scripts/bench_training.py --games games --size large --shapes 4x64 8x64/64
+python scripts/train.py --run runs/first --games games   # starts the run, or goes on with it
+python scripts/play_check.py --weights runs/first/weights-0002500.pt --games 200
+```
+
+- **It can be stopped at any time.** The same command goes on with the same numbers as if it had never stopped. In the run's folder, `touch stop` (or Ctrl-C) ends it after the step it is in, `touch pause` makes it idle until the file is removed, and `status.txt` says how far it is. A kill loses at most the last five minutes.
+- **It keeps out of the way**, by the same limits as the generator: short rests hold the GPU at 84 °C (`--target-c`), it idles at 88 °C until 82 °C (`--hot-c`, `--cool-c`), and `--work-share 0.6` works at most 60% of the time. Every script that uses the GPU keeps to these.
+- **If the network does not fit in memory, keep its size and give up time:** fewer `--lanes` with more `--accumulate` is the same step in smaller parts, `--read-slice` works part of the forward pass out twice, and only a shorter `--length` costs the memory something.
+- **Mixed precision is `bfloat16`.** On a GTX 1650 the `float16` gradients of the map's convolutions are not finite. Steps that are not finite are skipped, and 25 in a row end the run.
+- **`record.md` and `curves.csv` are the run's record** for `docs/runs` ([0007](docs/adr/0007-record-the-whole-process.md)). Changing the setting during a run needs `--change "why"`, which goes in there.
+
+Most decisions are waits, so each step of a move is reported apart. Read `act_learned` first: 0 is a network that only knows how often the teacher acts, 1 is a perfect copy, and one that always waits is below 0. Where a teacher's probabilities are saved, a perfect copy's loss is not 0 but the teacher's own uncertainty, the `floor` columns.
 
 For simulator research only. Not affiliated with or endorsed by Supercell.

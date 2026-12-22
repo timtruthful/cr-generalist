@@ -8,12 +8,13 @@ beside the policy: what it reads of the enemy never reaches an action.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.utils.checkpoint import checkpoint
 
 from .cardtable import CardTable
 from .config import ModelConfig
@@ -313,6 +314,13 @@ class Model(nn.Module):
     def __init__(self, config: ModelConfig, layout: Layout, table: CardTable):
         super().__init__()
         self.config, self.layout = config, layout
+        self.read_slice = 0
+        """to train in less memory still: how many decisions are read at a time, forgetting what the
+        backward pass needs and working it out again there; 0 keeps it all"""
+        self.unit_group = 64
+        """how many decisions' units are compared at a time, those with a like number of units
+        together: comparing takes memory by the square of the most units in a group, and one full
+        board would make every decision of a large batch as expensive as itself"""
         self.encoder = Encoder(layout, table)
         self.cards = Cards(table, config.card_width)
         self.buff_names = list(layout.buff_names)
@@ -404,7 +412,7 @@ class Model(nn.Module):
         state = self.initial_state(batch, obs.device) if state is None else state
         vectors = self._vectors(batch, time)
         seen = self.encoder(obs.flatten(0, 1))
-        present, options, field = self._read(seen, vectors)
+        present, options, field = self._read_in_slices(seen, vectors)
         memory, state = self._remember(present.unflatten(0, (batch, time)), state, start)
         context = self.join(torch.cat([memory.flatten(0, 1), present], -1))
 
@@ -434,11 +442,26 @@ class Model(nn.Module):
             hidden = hidden.repeat_interleave(time, 0)
         return CardVectors(self.cards, *self.cards(), hidden)
 
+    def _read_in_slices(self, seen: Encoded, vectors: CardVectors):
+        count, size = len(seen.situation), self.read_slice
+        if not size or count <= size or not torch.is_grad_enabled():
+            return self._read(seen, vectors)
+
+        def read(part: slice):
+            hidden = None if vectors.hidden is None else vectors.hidden[part]
+            return self._read(seen.index(part), replace(vectors, hidden=hidden))
+
+        parts = [
+            checkpoint(read, slice(first, first + size), use_reentrant=False)
+            for first in range(0, count, size)
+        ]
+        return tuple(torch.cat(part) for part in zip(*parts, strict=True))
+
     def _read(self, seen: Encoded, vectors: CardVectors) -> tuple[Tensor, Tensor, Tensor]:
         """The present situation, a token per card and ability to choose from, and the map."""
         read = {name: part(getattr(seen, name), vectors) for name, part in self.lists.items()}
         note = self.board_note(torch.cat([seen.situation, read["hand"][1]], -1))
-        tokens, whole = self.units(seen.units, vectors, note)
+        tokens, whole = self._compare(seen.units, vectors, note)
         field = self.map(tokens, whole, seen.units.tile)
         count = seen.units.used.sum(-1, keepdim=True).clamp(min=1)
         parts = [seen.situation, *(pooled for _, pooled in read.values()), whole]
@@ -450,6 +473,25 @@ class Model(nn.Module):
             parts += [field.mean((2, 3)), field.amax((2, 3))]
         options = torch.cat([read["hand"][0], read["abilities"][0]], 1)
         return self.present(torch.cat(parts, -1)), options, field
+
+    def _compare(self, units: Units, vectors: CardVectors, note: Tensor) -> tuple[Tensor, Tensor]:
+        """What :class:`UnitReader` makes of the units, in groups."""
+        batch, most = units.used.shape
+        if batch <= self.unit_group:
+            return self.units(units, vectors, note)
+        counts, order = units.used.sum(-1).sort(stable=True)
+        groups = order.split(self.unit_group)
+        fullest = torch.stack([part[-1] for part in counts.split(self.unit_group)]).tolist()
+        tokens, wholes = [], []
+        for where, count in zip(groups, fullest, strict=True):
+            count = max(count, 1)
+            part = Units(*(getattr(units, f.name)[where][:, :count] for f in fields(units)))
+            hidden = None if vectors.hidden is None else vectors.hidden[where]
+            read, whole = self.units(part, replace(vectors, hidden=hidden), note[where])
+            tokens.append(F.pad(read, (0, 0, 0, most - count)))
+            wholes.append(whole)
+        back = order.argsort()
+        return torch.cat(tokens)[back], torch.cat(wholes)[back]
 
     def _remember(self, x: Tensor, state: State, start: Tensor | None) -> tuple[Tensor, State]:
         """Runs the memory, emptied for each battle where one of its episodes starts."""

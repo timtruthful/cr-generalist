@@ -87,8 +87,9 @@ class Config:
         run = dict(document["run"])
         run["output"] = (path.parent / Path(run["output"]).expanduser()).resolve()
         limits = dict(document.get("limits", {}))
-        if limits.get("hot_c") is False:
-            limits["hot_c"] = None
+        for name in ("hot_c", "target_c"):
+            if limits.get(name) is False:
+                limits[name] = None
         teachers = tuple(TeacherEntry.read(t, path.parent) for t in document.get("teachers", ()))
         config = Config(
             **run, teachers=teachers, mix=Mix(**document.get("mix", {})), limits=Limits(**limits)

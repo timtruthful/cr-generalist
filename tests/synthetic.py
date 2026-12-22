@@ -6,7 +6,9 @@ knew a place or a size by heart would read the wrong numbers.
 
 import numpy as np
 
+from cr_generalist import games
 from cr_generalist.cardtable import CardTable
+from cr_generalist.games import FULL_PROBABILITIES, NO_PROBABILITIES, RecordedGame, SeatGame
 from cr_generalist.layout import Layout
 from cr_generalist.stats import STAT_NAMES
 
@@ -183,3 +185,34 @@ def observations(la: Layout, count: int, seed: int = 0) -> tuple[np.ndarray, np.
         masks[b, la.first_ability :] = rng.random(la.ability_slots) < 0.3
     masks[0, 1:] = 0  # one decision where only waiting is open
     return obs, masks
+
+
+def write_game(folder, name: str, *, count=40, seed=0, weights=(1.0, 0.5), full=True,
+               result="seat0", document=None) -> None:  # fmt: skip
+    """A made-up recorded game."""
+    document = document or metadata()
+    la, rng = Layout(document), np.random.default_rng(seed)
+    seats, about = [], []
+    for seat in (0, 1):
+        obs, mask = observations(la, count, seed=seed + 100 * seat)
+        obs[:, la.one("seat")] = seat
+        action = np.array([rng.choice(np.flatnonzero(m)) for m in mask])
+        action[rng.random(count) < 0.4] = 0
+        probabilities = {}
+        if full:
+            p_option = rng.random((count, la.options))
+            p_tile = np.zeros((count, la.tiles))
+            for t in np.flatnonzero((action > 0) & (action < la.first_ability)):
+                p_tile[t] = rng.dirichlet(np.ones(la.tiles))
+            probabilities = {
+                "p_act": rng.random(count),
+                "p_option": p_option / p_option.sum(-1, keepdims=True),
+                "p_tile": p_tile,
+            }
+        kind = np.full(count, FULL_PROBABILITIES if full else NO_PROBABILITIES)
+        seats.append(SeatGame(obs, mask, action, kind, **probabilities))
+        about.append({"teacher": "one two".split()[seat], "deck": "ab"[seat],
+                      "weight": weights[seat], "decisions": count,
+                      "waits": int((action == 0).sum())})  # fmt: skip
+    meta = {"id": name, "result": result, "seats": about, "layout": document}
+    games.write_game(folder, RecordedGame(tuple(seats), meta))

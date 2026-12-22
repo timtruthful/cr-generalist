@@ -48,7 +48,8 @@ class Mirror:
                 self._corner[i, form] = table.corner[table.form_row(name, form)]
 
     def observations(self, observations: np.ndarray) -> np.ndarray:
-        """Mirrored copies of seat observations, ``(..., seat_ints)``."""
+        """Mirrored copies of seat observations, ``(..., seat_ints)``; or of their first part, the
+        header and as many entity rows as were kept (at least those in use, or none at all)."""
         la = self.layout
         out = np.array(observations)
         x, card = self._pending
@@ -59,9 +60,10 @@ class Mirror:
         both = np.concatenate([self._left, self._right])
         out[..., both] = out[..., np.concatenate([self._right, self._left])]
 
+        kept = (out.shape[-1] - la.header_ints) // la.entity_ints
         count = out[..., la.one("entity_count")]
-        rows = out[..., la.header_ints :].reshape(*out.shape[:-1], la.max_entities, la.entity_ints)
-        used = np.arange(la.max_entities) < count[..., None]
+        rows = out[..., la.header_ints :].reshape(*out.shape[:-1], kept, la.entity_ints)
+        used = np.arange(kept) < count[..., None]
         e = la.entity
         rows[..., e["x"]] = np.where(used, la.width - rows[..., e["x"]], rows[..., e["x"]])
         rows[..., e["dx"]] = -rows[..., e["dx"]]
@@ -75,7 +77,7 @@ class Mirror:
         rows[..., e["aim_x"]] = np.where(
             aimed, la.width - rows[..., e["aim_x"]], rows[..., e["aim_x"]]
         )
-        out[..., la.header_ints :] = rows.reshape(*out.shape[:-1], -1)
+        out[..., la.header_ints :] = rows.reshape(*out.shape[:-1], kept * la.entity_ints)
         return out
 
     def action_map(self, observations: np.ndarray) -> np.ndarray:

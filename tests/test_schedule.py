@@ -17,6 +17,7 @@ from cr_generalist.decks import (
     too_close,
     training_decks,
 )
+from cr_generalist.loader import MOST_WEIGHT, Game, balance, influence
 from cr_generalist.schedule import Mix, Schedule, coverage, weights
 
 CHAMPIONS = ("ArcherQueen", "SkeletonKing", "Monk")
@@ -137,3 +138,55 @@ def test_any_stretch_is_balanced(schedule, start):
 def test_shares_must_fit_a_block():
     with pytest.raises(ValueError):
         Mix(swapped=0.21)
+
+
+def recorded(schedule, count: int) -> list[Game]:
+    """What the loader would know of the schedule's games, of made-up lengths."""
+    rng = np.random.default_rng(0)
+    return [
+        Game(
+            file=g.id, id=g.id, decisions=int(rng.integers(300, 1200)), winner=0,
+            agreed=tuple(schedule.weights[d.base][t] for d, t in zip(g.decks, g.teachers,
+                                                                     strict=True)),
+            teachers=g.teachers, decks=tuple(d.id for d in g.decks),
+            bases=tuple(d.base for d in g.decks), moves=(9, 9), full=(0, 0),
+        )
+        for g in schedule.games(count)
+    ]  # fmt: skip
+
+
+def totals(games, value) -> Counter:
+    out = Counter()
+    for game in games:
+        for s in (0, 1):
+            out[game.bases[s], game.teachers[s]] += game.decisions * value(game, s)
+    return out
+
+
+def test_a_teacher_influences_a_deck_by_its_agreed_weight(schedule):
+    """200 points below the best count a quarter, though the schedule gives fewer games as well."""
+    games = balance(recorded(schedule, 1000))
+    assert any(g.decks[0] != g.bases[0] for g in games)  # swapped decks count to their popular one
+    twice = totals(games, lambda g, s: g.agreed[s])
+    now = totals(games, lambda g, s: g.weights[s])
+    decisions = totals(games, lambda g, s: 1)
+    for deck in schedule.weights:
+        best, other = ("weak", "strong") if deck == "golem" else ("strong", "weak")
+        assert twice[deck, other] / twice[deck, best] < 0.12
+        assert now[deck, other] / now[deck, best] == pytest.approx(0.25)
+        # Every deck counts by its decisions, so the mean over all of them is 1 as well.
+        assert sum(now[deck, t] for t in (best, other)) == pytest.approx(
+            sum(decisions[deck, t] for t in (best, other)))  # fmt: skip
+    assert "| golem | strong | 0.250 |" in influence(games)
+    assert "| 20.0% |" in influence(games)
+
+
+def test_a_teacher_with_hardly_a_game_is_capped(schedule):
+    games = recorded(schedule, 400)
+    golem = [i for i, g in enumerate(games) if g.bases[0] == "golem" and g.teachers[0] == "weak"]
+    for i in golem[1:]:  # the best teacher there keeps a single game
+        games[i] = replace(games[i], teachers=("strong", games[i].teachers[1]),
+                           agreed=(0.25, games[i].agreed[1]))  # fmt: skip
+    games = [replace(g, bases=(g.bases[0], "other")) for g in games]
+    weight = balance(games)[golem[0]].weights[0]
+    assert weight == MOST_WEIGHT < balance(games, most=1e9)[golem[0]].weights[0]

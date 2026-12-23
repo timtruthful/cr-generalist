@@ -20,7 +20,7 @@ from torch import nn
 from .cardtable import CardTable
 from .config import preset
 from .imitation import LossWeights, imitation_loss, no_sums, report
-from .loader import Game, GameSet, Lanes, summary
+from .loader import Game, GameSet, Lanes, influence, summary
 from .mirror import Mirror
 from .model import Model
 from .pace import Limits, Pace
@@ -32,11 +32,11 @@ class TrainConfig:
     """What makes the run what it is. A change to it during a run needs a reason."""
 
     size: str = "large"
-    lanes: int = 4
+    lanes: int = 3
     """games read side by side in one forward and backward pass"""
     length: int = 64
     """decisions of each lane in it; the memory learns across no more than these"""
-    accumulate: int = 8
+    accumulate: int = 11
     """such passes, each over its own lanes, to one step of the optimizer"""
     passes: int = 3
     """over the games"""
@@ -52,9 +52,10 @@ class TrainConfig:
     mirror: float = 0.5
     stat_hiding: float | None = None
     """how often a card's stats are hidden; None leaves it to the network's own setting"""
-    amp: str = "bfloat16"
-    """mixed precision on the GPU: off, float16 or bfloat16. On a GTX 1650 the float16 gradients of
-    convolutions are not finite (cuDNN), and bfloat16 is the fastest there as well"""
+    amp: str = "off"
+    """mixed precision on the GPU: off, float16 or bfloat16. On a GTX 1650 off is the fastest
+    as well as the most exact: cuDNN has no bfloat16 convolutions there, so they are worked out one
+    map at a time, and its float16 ones are slower still, with gradients that are not finite"""
     seed: int = 0
     check_share: float = 0.02
     """of the games, kept from training to check with"""
@@ -121,7 +122,9 @@ class Trainer:
             self.model = Model(preset(config.size, **changes), self.layout, table)
         self.model.read_slice = read_slice
         self.model.to(self.device).train()
-        self.optimizer = torch.optim.AdamW(_groups(self.model, config.weight_decay), lr=0.0)
+        fused = True if self.device.type == "cuda" else None
+        groups = _groups(self.model, config.weight_decay)
+        self.optimizer = torch.optim.AdamW(groups, lr=0.0, fused=fused)
         amp = config.amp if self.device.type == "cuda" else "off"
         self.cast = {
             "device_type": self.device.type,
@@ -191,6 +194,7 @@ class Trainer:
                 "Parameters": f"{self.model.parameter_counts()['total']:,}",
                 "Starting weights": Path(start_from).name if start_from else "none, from scratch",
             },
+            teachers=influence(self.train_games),
         )
         self.record.log(0, 0, "started")
 

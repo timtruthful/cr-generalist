@@ -18,18 +18,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch import Tensor
 
-from .games import FULL_PROBABILITIES, game_files, read_game, read_meta
+from .games import FULL_PROBABILITIES, game_files, read_about, read_game
 from .layout import Layout
 from .mirror import Mirror
+
+MOST_WEIGHT = 3.0
+"""the most a decision counts in the loss, where 1 is the mean. A teacher with very few games on a
+deck would need more to have its agreed influence, and those few games would be learned by heart"""
 
 
 @dataclass(frozen=True)
@@ -40,16 +44,20 @@ class Game:
     """below the data folder"""
     id: str
     decisions: int
-    weights: tuple[float, float]
-    """how much each seat's moves count"""
+    agreed: tuple[float, float]
+    """the weight of each seat's teacher on its deck, as recorded: 1 for the best"""
     winner: int | None
     """the seat that won, -1 for a draw, None where there is no result"""
     teachers: tuple[str, str]
     decks: tuple[str, str]
+    bases: tuple[str, str]
+    """the popular deck each was made from by swapping cards, or is"""
     moves: tuple[int, int]
     """how many decisions of each seat did something"""
     full: tuple[int, int]
     """how many decisions of each seat have the teacher's own probabilities"""
+    weights: tuple[float, float] = (0.0, 0.0)
+    """how much each decision of a seat counts in the loss: see :func:`balance`"""
 
     def outcome(self, seat: int) -> float | None:
         """1 won, 0 drawn, -1 lost."""
@@ -62,6 +70,58 @@ def layout_key(metadata: dict) -> str:
     """The same for all games whose observations mean the same."""
     parts = {name: metadata.get(name) for name in ("schema", "vocabulary")}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _game(file: str, meta: dict, kinds: list[np.ndarray]) -> Game:
+    if not len(kinds[0]) or len(kinds[0]) != len(kinds[1]):
+        raise ValueError("the seats have no or not the same number of decisions")
+    seats = meta["seats"]
+    return Game(
+        file=file,
+        id=str(meta["id"]),
+        decisions=len(kinds[0]),
+        agreed=tuple(float(seat["weight"]) for seat in seats),
+        winner={"seat0": 0, "seat1": 1, "draw": -1}.get(meta["result"]),
+        teachers=tuple(str(seat["teacher"]) for seat in seats),
+        decks=tuple(str(seat["deck"]) for seat in seats),
+        bases=tuple(str(seat.get("base_deck", seat["deck"])) for seat in seats),
+        moves=tuple(int(seat["decisions"] - seat["waits"]) for seat in seats),
+        full=tuple(int((k == FULL_PROBABILITIES).sum()) for k in kinds),
+    )
+
+
+def balance(games: list[Game], most: float = MOST_WEIGHT) -> list[Game]:
+    """The games with the weights of the loss, so that on each deck every teacher's influence, its
+    decisions times their weight, is in proportion to its agreed weight.
+
+    The schedule already gives the better teachers more games. Multiplying the loss by the agreed
+    weight as well would count it twice. So a seat's weight is the agreed one over the share its
+    teacher has of the decisions on that popular deck, swapped versions included. The mean over
+    each deck's decisions is 1, so decks count by their decisions, not by how many of their teachers
+    are good. No weight is above ``most``."""
+    decisions: Counter = Counter()
+    agreed: Counter = Counter()
+    for game in games:
+        for base, teacher, weight in zip(game.bases, game.teachers, game.agreed, strict=True):
+            if weight > 0:
+                decisions[base, teacher] += game.decisions
+                agreed[base, teacher] += game.decisions * weight
+    of_deck: Counter = Counter()
+    total: defaultdict[str, float] = defaultdict(float)
+    for (base, teacher), count in decisions.items():
+        of_deck[base] += count
+        total[base] += agreed[base, teacher] / count
+
+    def weight(base: str, teacher: str, own: float) -> float:
+        if own <= 0:
+            return 0.0
+        share = decisions[base, teacher] / of_deck[base]
+        return min(own / total[base] / share, most)
+
+    return [
+        replace(game, weights=tuple(map(weight, game.bases, game.teachers, game.agreed)))
+        for game in games
+    ]
 
 
 class GameSet:
@@ -78,38 +138,27 @@ class GameSet:
         named in ``unreadable``; games of two layouts are refused."""
         folder = Path(folder)
         games, unreadable, metadata, key = [], [], None, None
-        for path in game_files(folder):
-            name = path.name
+
+        def look(path: Path) -> tuple[str, dict | None, Game | Exception]:
             try:
-                meta = read_meta(path)
-                seats = meta["seats"]
-                with np.load(path) as file:
-                    kinds = [file[f"probs_kind_{s}"] for s in (0, 1)]
-                if not len(kinds[0]) or len(kinds[0]) != len(kinds[1]):
-                    raise ValueError("the seats have no or not the same number of decisions")
+                meta, kinds = read_about(path)
+                return path.name, meta["layout"], _game(path.name, meta, kinds)
             except Exception as error:  # a damaged zip raises any of a dozen kinds
-                unreadable.append(f"{name}: {error}")
-                continue
-            if metadata is None:
-                metadata, key = meta["layout"], layout_key(meta["layout"])
-            elif layout_key(meta["layout"]) != key:
-                raise ValueError(f"{name} was recorded with another observation layout or data")
-            games.append(
-                Game(
-                    file=name,
-                    id=str(meta["id"]),
-                    decisions=len(kinds[0]),
-                    weights=tuple(float(seat["weight"]) for seat in seats),
-                    winner={"seat0": 0, "seat1": 1, "draw": -1}.get(meta["result"]),
-                    teachers=tuple(str(seat["teacher"]) for seat in seats),
-                    decks=tuple(str(seat["deck"]) for seat in seats),
-                    moves=tuple(int(seat["decisions"] - seat["waits"]) for seat in seats),
-                    full=tuple(int((k == FULL_PROBABILITIES).sum()) for k in kinds),
-                )
-            )
+                return path.name, None, error
+
+        with ThreadPoolExecutor(4) as readers:  # much of it is waiting for the disk
+            for name, layout, game in readers.map(look, game_files(folder)):
+                if isinstance(game, Exception):
+                    unreadable.append(f"{name}: {game}")
+                    continue
+                if metadata is None:
+                    metadata, key = layout, layout_key(layout)
+                elif layout_key(layout) != key:
+                    raise ValueError(f"{name} was recorded with another observation layout or data")
+                games.append(game)
         if not games:
             raise ValueError(f"no readable games in {folder} ({len(unreadable)} unreadable)")
-        return cls(folder, games, metadata, unreadable)
+        return cls(folder, balance(games), metadata, unreadable)
 
     def save(self, path: str | Path) -> None:
         document = {
@@ -145,10 +194,6 @@ class GameSet:
 
 def summary(games: list[Game]) -> dict:
     """What a run record says of its data."""
-    teachers: dict[str, list[float]] = {}
-    for game in games:
-        for teacher, weight in zip(game.teachers, game.weights, strict=True):
-            teachers.setdefault(teacher, []).append(weight)
     decisions = 2 * sum(game.decisions for game in games)
     return {
         "games": len(games),
@@ -158,9 +203,48 @@ def summary(games: list[Game]) -> dict:
         "decks": len({deck for game in games for deck in game.decks}),
         "results": dict(Counter("none" if g.winner is None else "draw" if g.winner < 0
                                 else f"seat {g.winner}" for g in games)),
-        "teachers": {name: {"seats": len(w), "mean_weight": round(float(np.mean(w)), 4)}
-                     for name, w in sorted(teachers.items())},
+        "seats_by_teacher": dict(sorted(Counter(t for g in games for t in g.teachers).items())),
+        "most_weight": MOST_WEIGHT,
+        "seats_at_most_weight": sum(w >= MOST_WEIGHT for g in games for w in g.weights),
     }  # fmt: skip
+
+
+def influence(games: list[Game]) -> str:
+    """A table for the run record: on each deck, what each teacher's weight was agreed to be, what
+    share of the decisions it has, what they count in the loss, and the influence that gives it."""
+    kept: defaultdict[tuple[str, str], np.ndarray] = defaultdict(lambda: np.zeros(3))
+    for g in games:
+        for key in zip(g.bases, g.teachers, g.agreed, g.weights, strict=True):
+            kept[key[:2]] += g.decisions * np.array([1.0, *key[2:]])
+    decks: defaultdict[str, np.ndarray] = defaultdict(lambda: np.zeros(3))
+    for (base, _), sums in kept.items():
+        decks[base] += sums
+    lines = ["| Deck | Teacher | Agreed weight | Decisions | Weight in the loss | Influence |",
+             "|---|---|---|---|---|---|"]  # fmt: skip
+    for (base, teacher), (count, agreed, weight) in sorted(kept.items()):
+        lines.append(
+            f"| {base} | {teacher} | {agreed / count:.3f} | {count / decks[base][0]:.1%} "
+            f"| {weight / count:.3f} | {weight / max(decks[base][2], 1e-9):.1%} |"
+        )
+    return "\n".join(lines)
+
+
+def useless_presses(observations: np.ndarray, actions: np.ndarray, layout: Layout) -> np.ndarray:
+    """Where pressing an ability could only be refused, ``(decisions, abilities)``: it was pressed
+    already, and what was pressed takes every charge there is.
+
+    A press runs some ticks after it is given, and until the decision after that crforge shows the
+    charge as still there and the ability as open. Teachers often press again then, which does
+    nothing."""
+    la = layout
+    ticks = observations[:, la.one("tick")]
+    delay = observations[:, la.one("play_delay_ticks")]
+    charges = observations[:, list(la.header["ability_charges"])]
+    under_way = np.zeros_like(charges)
+    for t in np.flatnonzero(actions >= la.first_ability):
+        after = slice(t + 1, np.searchsorted(ticks, ticks[t] + delay[t], side="right"))
+        under_way[after, actions[t] - la.first_ability] += 1
+    return (under_way > 0) & (charges > 0) & (under_way >= charges)
 
 
 class SeatStream:
@@ -184,7 +268,32 @@ class SeatStream:
                 (own.p_act, ()), (own.p_option, (la.options,)), (own.p_tile, (la.tiles,))
             )
         )  # fmt: skip
+        self.repeats = 0
+        """how many of the teacher's presses are taught as waits"""
+        self._drop_useless_presses(useless_presses(own.observations, self.action, la))
         self.weight, self.outcome = game.weights[seat], game.outcome(seat)
+
+    def _drop_useless_presses(self, useless: np.ndarray) -> None:
+        """Makes them waits: the action played, and the teacher's chance of it wherever it could
+        have pressed, or the network would learn the habit from the decisions it did not."""
+        la, where = self.layout, np.flatnonzero(useless.any(-1))
+        if not len(where):
+            return
+        again = self.action[where] - la.first_ability
+        pressed = where[(again >= 0) & useless[where, np.maximum(again, 0)]]
+        self.action = self.action.copy()
+        self.action[pressed] = 0
+        self.repeats = len(pressed)
+        where = where[self.full[where]]
+        option = self.p_option[where].astype(np.float32)
+        kept = option.copy()
+        kept[:, la.hand_slots :][useless[where]] = 0
+        whole, left = option.sum(-1), kept.sum(-1)
+        share = np.divide(left, whole, out=np.ones_like(whole), where=whole > 0)
+        self.p_act, self.p_option = self.p_act.copy(), self.p_option.copy()
+        self.p_act[where] = self.p_act[where] * share
+        kept = np.divide(kept, left[:, None], out=kept, where=left[:, None] > 0)
+        self.p_option[where] = kept
 
     def __len__(self) -> int:
         return len(self.action)

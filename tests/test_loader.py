@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import synthetic
 
+from cr_generalist.games import FULL_PROBABILITIES, RecordedGame, SeatGame, write_game
 from cr_generalist.loader import GameSet, Lanes
 from cr_generalist.mirror import Mirror
 
@@ -124,3 +125,43 @@ def test_a_game_keeps_its_side_of_the_split(data):
     assert 150 < len(check) < 250
     fewer = GameSet(data.folder, many[::3], data.metadata).split(0.1)[1]
     assert {g.id for g in fewer} == {g.id for g in check} & {g.id for g in many[::3]}
+
+
+def test_a_press_that_can_only_be_refused_is_taught_as_a_wait(tmp_path):
+    """The first ability is pressed at decision 2 and again, for nothing, at 6. The second has two
+    charges, so its second press at 11 is a real one."""
+    document = synthetic.metadata()
+    la, count = synthetic.layout(), 16
+    first, second = la.first_ability, la.first_ability + 1
+    obs = np.zeros((count, la.seat_ints), np.int32)
+    obs[:, la.one("tick")] = 100 + 5 * np.arange(count)
+    obs[:, la.one("play_delay_ticks")] = 20
+    charges = np.array(la.header["ability_charges"])
+    obs[:7, charges[0]] = 1  # still shown 20 ticks after the press, gone 25 after it
+    obs[:, charges[1]] = 2
+    mask = np.zeros((count, la.actions), bool)
+    mask[:, [0, 1, second]] = True
+    mask[:7, first] = True
+    action = np.zeros(count, np.int32)
+    action[[2, 6]], action[[9, 11]], action[4] = first, second, 1
+    option = np.zeros((count, la.options))
+    option[:, la.hand_slots], option[:, 0] = 0.75, 0.25
+    tile = np.zeros((count, la.tiles))
+    tile[:, 0] = 1
+    kind = np.full(count, FULL_PROBABILITIES)
+    seat = SeatGame(obs, mask, action, kind, np.full(count, 0.8), option, tile)
+    about = {"teacher": "a", "deck": "b", "weight": 1.0, "decisions": count, "waits": 11}
+    meta = {"id": "g", "result": "seat0", "seats": [about, about], "layout": document}
+    write_game(tmp_path, RecordedGame((seat, seat), meta))
+    data = GameSet.scan(tmp_path)
+    read = data.read(data.games[0], 0)
+
+    assert read.repeats == 1
+    want = action.copy()
+    want[6] = 0
+    np.testing.assert_array_equal(read.action, want)
+    # Its chance goes to waiting where it was pressed and where it could have been, 3 to 6.
+    useless = np.isin(np.arange(count), [3, 4, 5, 6])
+    np.testing.assert_allclose(read.p_act, np.where(useless, 0.2, 0.8), atol=1e-3)
+    np.testing.assert_allclose(read.p_option[useless][:, 0], 1)
+    np.testing.assert_allclose(read.p_option[~useless], option[~useless])

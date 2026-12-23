@@ -137,11 +137,12 @@ def test_reading_in_slices_gives_the_same_gradients(tmp_path):
         torch.testing.assert_close(a, b, rtol=1e-3, atol=1e-4)
 
 
-def test_comparing_units_in_groups_changes_nothing(tmp_path):
+def test_working_in_groups_changes_nothing(tmp_path):
+    """The units are compared in groups of decisions, and the maps read in groups."""
     results = []
     for group in (1000, 9):
         model, batch = one_batch(tmp_path, full=True)
-        model.unit_group = group
+        model.unit_group = model.map.group = group
         out = forward(model, batch)
         loss, _ = imitation_loss(out, batch, LossWeights())
         loss.backward()

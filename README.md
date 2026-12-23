@@ -96,15 +96,17 @@ The first version copies the teachers' recorded games: no self-play and no rewar
 
 ```sh
 python scripts/overfit.py --folder /tmp/overfit          # can it learn a few battles by heart?
-python scripts/bench_training.py --games games --size large --shapes 4x64 8x64/64
+python scripts/bench_training.py --games games --size large --shapes 2x64 4x64/64
 python scripts/train.py --run runs/first --games games   # starts the run, or goes on with it
 python scripts/play_check.py --weights runs/first/weights-0002500.pt --games 200
 ```
 
+- **Better teachers count more, once.** On each deck a teacher's influence is its agreed weight ([0003](docs/adr/0003-per-deck-rating-weights.md)). The schedule already gives the better ones more games, so a decision's weight in the loss is the agreed one over the share of that deck's decisions its teacher has. The mean is 1 and the most 3 (`MOST_WEIGHT`). `record.md` lists both numbers and the influence for every deck and teacher.
+- **A press of an ability that can only be refused is taught as a wait.** Until 20 ticks after a press the ability still looks ready, and teachers often press again for nothing. Their chance of doing so goes to waiting too (`useless_presses` in `loader.py`).
 - **It can be stopped at any time.** The same command goes on with the same numbers as if it had never stopped. In the run's folder, `touch stop` (or Ctrl-C) ends it after the step it is in, `touch pause` makes it idle until the file is removed, and `status.txt` says how far it is. A kill loses at most the last five minutes.
 - **It keeps out of the way**, by the same limits as the generator: short rests hold the GPU at 84 °C (`--target-c`), it idles at 88 °C until 82 °C (`--hot-c`, `--cool-c`), and `--work-share 0.6` works at most 60% of the time. Every script that uses the GPU keeps to these.
 - **If the network does not fit in memory, keep its size and give up time:** fewer `--lanes` with more `--accumulate` is the same step in smaller parts, `--read-slice` works part of the forward pass out twice, and only a shorter `--length` costs the memory something.
-- **Mixed precision is `bfloat16`.** On a GTX 1650 the `float16` gradients of the map's convolutions are not finite. Steps that are not finite are skipped, and 25 in a row end the run.
+- **Full precision is the default, because it is the fastest on a GTX 1650.** That card's library has no `bfloat16` convolutions, so they run one map at a time, and its `float16` ones are slower still and give gradients that are not finite. Another card may differ: `bench_training.py --amp off bfloat16` measures it. Steps that are not finite are skipped, and 25 in a row end the run.
 - **`record.md` and `curves.csv` are the run's record** for `docs/runs` ([0007](docs/adr/0007-record-the-whole-process.md)). Changing the setting during a run needs `--change "why"`, which goes in there.
 
 Most decisions are waits, so each step of a move is reported apart. Read `act_learned` first: 0 is a network that only knows how often the teacher acts, 1 is a perfect copy, and one that always waits is below 0. Where a teacher's probabilities are saved, a perfect copy's loss is not 0 but the teacher's own uncertainty, the `floor` columns.

@@ -20,7 +20,7 @@ from torch import nn
 from .cardtable import CardTable
 from .config import preset
 from .imitation import LossWeights, imitation_loss, no_sums, report
-from .loader import Game, GameSet, Lanes, influence, summary
+from .loader import Game, GameSet, Lanes, summary, teachers_table
 from .mirror import Mirror
 from .model import Model
 from .pace import Limits, Pace
@@ -57,6 +57,9 @@ class TrainConfig:
     as well as the most exact: cuDNN has no bfloat16 convolutions there, so they are worked out one
     map at a time, and its float16 ones are slower still, with gradients that are not finite"""
     seed: int = 0
+    ratings: str = "corrected"
+    """what the teachers' weights come from: corrected by the results of these games
+    (docs/adr/0017), or published"""
     check_share: float = 0.02
     """of the games, kept from training to check with"""
     check_games: int = 40
@@ -68,8 +71,9 @@ class TrainConfig:
     """steps between the weights that are kept for good"""
 
 
-FIXED = ("size", "lanes", "length", "accumulate", "seed", "check_share")
-"""cannot change during a run: the position in the data or the network depends on them"""
+FIXED = ("size", "lanes", "length", "accumulate", "seed", "ratings", "check_share")
+"""cannot change during a run: the position in the data, the weights in the loss or the
+network depend on them"""
 
 
 class NotFiniteError(RuntimeError):
@@ -101,11 +105,11 @@ class Trainer:
         self.config = config
 
         listed = self.folder / "games.json"
-        if listed.exists():
-            data = GameSet.load(listed, data_folder)
-        else:
+        data = GameSet.load(listed, data_folder) if listed.exists() else None
+        # A run stopped before its first checkpoint may start again with the other ratings.
+        if data is None or (data.corrected is None) != (config.ratings == "published"):
             say("listing the games")
-            data = GameSet.scan(data_folder)
+            data = GameSet.scan(data_folder, config.ratings)
             data.save(listed)
         if data.unreadable:
             say(f"{len(data.unreadable)} files could not be read, the first: {data.unreadable[0]}")
@@ -162,7 +166,7 @@ class Trainer:
         file = self.folder / "config.json"
         self._changed = {}
         if file.exists() and self.state_file.exists():
-            old = json.loads(file.read_text(encoding="utf-8"))
+            old = {"ratings": "published", **json.loads(file.read_text(encoding="utf-8"))}
             new = asdict(config)
             self._changed = {k: (old.get(k), v) for k, v in new.items() if old.get(k) != v}
             if fixed := [k for k in self._changed if k in FIXED]:
@@ -194,7 +198,7 @@ class Trainer:
                 "Parameters": f"{self.model.parameter_counts()['total']:,}",
                 "Starting weights": Path(start_from).name if start_from else "none, from scratch",
             },
-            teachers=influence(self.train_games),
+            teachers=teachers_table(self.data.games, self.data.corrected),
         )
         self.record.log(0, 0, "started")
 

@@ -1,6 +1,6 @@
 # 0016. First version: imitation only, on 86 cards
 
-- Status: Accepted
+- Status: Accepted; the rating behind the weights is superseded by [0017](0017-ratings-corrected-by-our-games.md)
 - Date: 2026-12-23
 
 ## Context

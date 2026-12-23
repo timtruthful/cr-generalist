@@ -177,7 +177,7 @@ def test_a_teacher_influences_a_deck_by_its_agreed_weight(schedule):
         # Every deck counts by its decisions, so the mean over all of them is 1 as well.
         assert sum(now[deck, t] for t in (best, other)) == pytest.approx(
             sum(decisions[deck, t] for t in (best, other)))  # fmt: skip
-    assert "| golem | strong | 0.250 |" in influence(games)
+    assert "| golem | strong | - | - | - | 0.250 |" in influence(games)
     assert "| 20.0% |" in influence(games)
 
 

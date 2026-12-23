@@ -1,6 +1,6 @@
 # 0015. Measure against several opponents, with cr-rl held out
 
-- Status: Accepted
+- Status: Accepted; its held-out bot (cr-rl) is superseded by [0016](0016-first-version.md)
 - Date: 2026-12-23
 
 ## Context

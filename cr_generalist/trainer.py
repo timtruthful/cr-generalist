@@ -32,11 +32,11 @@ class TrainConfig:
     """What makes the run what it is. A change to it during a run needs a reason."""
 
     size: str = "large"
-    lanes: int = 2
+    lanes: int = 3
     """games read side by side in one forward and backward pass"""
     length: int = 64
     """decisions of each lane in it; the memory learns across no more than these"""
-    accumulate: int = 16
+    accumulate: int = 11
     """such passes, each over its own lanes, to one step of the optimizer"""
     passes: int = 3
     """over the games"""

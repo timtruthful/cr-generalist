@@ -98,7 +98,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--games", type=Path, required=True)
     parser.add_argument("--size", nargs="+", choices=PRESETS, default=["large"])
-    parser.add_argument("--shapes", nargs="+", default=["2x64"])
+    parser.add_argument("--shapes", nargs="+", default=["3x64"])
     parser.add_argument("--accumulate", type=int, default=TrainConfig.accumulate)
     parser.add_argument("--amp", nargs="+", default=[TrainConfig.amp])
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")

@@ -4,7 +4,7 @@ trains on nothing else until it copies them. Anything short of nearly perfect is
     python scripts/overfit.py --folder /tmp/overfit
     python scripts/overfit.py --folder /tmp/overfit --size large --device cuda
 
-The large network copied every move of two battles after about 140,000 decisions, some twenty
+The large network copied every move of two battles after about 140,000 decisions, some seven
 minutes on a GTX 1650. The quick version takes the first moves only, and three minutes on a CPU:
 
     python scripts/overfit.py --folder /tmp/overfit --decisions 60 --lanes 2 --length 30 --passes 80

@@ -229,6 +229,24 @@ def influence(games: list[Game]) -> str:
     return "\n".join(lines)
 
 
+def useless_presses(observations: np.ndarray, actions: np.ndarray, layout: Layout) -> np.ndarray:
+    """Where pressing an ability could only be refused, ``(decisions, abilities)``: it was pressed
+    already, and what was pressed takes every charge there is.
+
+    A press runs some ticks after it is given, and until the decision after that crforge shows the
+    charge as still there and the ability as open. Teachers often press again then, which does
+    nothing."""
+    la = layout
+    ticks = observations[:, la.one("tick")]
+    delay = observations[:, la.one("play_delay_ticks")]
+    charges = observations[:, list(la.header["ability_charges"])]
+    under_way = np.zeros_like(charges)
+    for t in np.flatnonzero(actions >= la.first_ability):
+        after = slice(t + 1, np.searchsorted(ticks, ticks[t] + delay[t], side="right"))
+        under_way[after, actions[t] - la.first_ability] += 1
+    return (under_way > 0) & (charges > 0) & (under_way >= charges)
+
+
 class SeatStream:
     """One seat's game in memory: about 10 MB, as unused entity rows are dropped."""
 
@@ -250,7 +268,32 @@ class SeatStream:
                 (own.p_act, ()), (own.p_option, (la.options,)), (own.p_tile, (la.tiles,))
             )
         )  # fmt: skip
+        self.repeats = 0
+        """how many of the teacher's presses are taught as waits"""
+        self._drop_useless_presses(useless_presses(own.observations, self.action, la))
         self.weight, self.outcome = game.weights[seat], game.outcome(seat)
+
+    def _drop_useless_presses(self, useless: np.ndarray) -> None:
+        """Makes them waits: the action played, and the teacher's chance of it wherever it could
+        have pressed, or the network would learn the habit from the decisions it did not."""
+        la, where = self.layout, np.flatnonzero(useless.any(-1))
+        if not len(where):
+            return
+        again = self.action[where] - la.first_ability
+        pressed = where[(again >= 0) & useless[where, np.maximum(again, 0)]]
+        self.action = self.action.copy()
+        self.action[pressed] = 0
+        self.repeats = len(pressed)
+        where = where[self.full[where]]
+        option = self.p_option[where].astype(np.float32)
+        kept = option.copy()
+        kept[:, la.hand_slots :][useless[where]] = 0
+        whole, left = option.sum(-1), kept.sum(-1)
+        share = np.divide(left, whole, out=np.ones_like(whole), where=whole > 0)
+        self.p_act, self.p_option = self.p_act.copy(), self.p_option.copy()
+        self.p_act[where] = self.p_act[where] * share
+        kept = np.divide(kept, left[:, None], out=kept, where=left[:, None] > 0)
+        self.p_option[where] = kept
 
     def __len__(self) -> int:
         return len(self.action)

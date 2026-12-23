@@ -10,6 +10,7 @@ Only a card that gets hotter all the same is stopped until it has cooled.
 
 from __future__ import annotations
 
+import ctypes
 import shutil
 import signal
 import subprocess
@@ -45,8 +46,36 @@ class Limits:
             raise ValueError("target_c must be below hot_c")
 
 
+def _driver() -> tuple | None:
+    """NVIDIA's management library and its GPUs, None where it cannot be used."""
+    global _library
+    if _library is False:
+        _library = None
+        try:
+            nvml, count = ctypes.CDLL("libnvidia-ml.so.1"), ctypes.c_uint()
+            if nvml.nvmlInit_v2() == 0 and nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) == 0:
+                gpus = [ctypes.c_void_p() for _ in range(count.value)]
+                found = [nvml.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(gpu))
+                         for i, gpu in enumerate(gpus)]  # fmt: skip
+                if gpus and not any(found):
+                    _library = nvml, gpus
+        except (OSError, AttributeError):
+            pass
+    return _library
+
+
+_library: tuple | None | bool = False
+
+
 def gpu_temperature() -> float | None:
-    """The hottest GPU's temperature, None where nvidia-smi gives none."""
+    """The hottest GPU's temperature, None where the driver gives none. Asked of the driver itself:
+    starting nvidia-smi takes a tenth of a second, which a run would lose every two seconds."""
+    if (driver := _driver()) is not None:
+        nvml, gpus = driver
+        degrees = [ctypes.c_uint() for _ in gpus]
+        if not any(nvml.nvmlDeviceGetTemperature(gpu, 0, ctypes.byref(into))
+                   for gpu, into in zip(gpus, degrees, strict=True)):  # fmt: skip
+            return float(max(into.value for into in degrees))
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
@@ -117,8 +146,8 @@ class Pace:
         self._woke = clock()
         if limits.hot_c is not None and temperature() is None:
             raise RuntimeError(
-                "no GPU temperature from nvidia-smi: the run could overheat unseen. Set hot_c to "
-                "false in [limits] to play without watching it"
+                "no GPU temperature from the driver or nvidia-smi: the run could overheat unseen. "
+                "Set hot_c to false in [limits] to play without watching it"
             )
 
     def catch_signals(self) -> None:

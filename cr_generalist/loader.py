@@ -27,7 +27,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from .games import FULL_PROBABILITIES, game_files, read_game, read_meta
+from .games import FULL_PROBABILITIES, game_files, read_about, read_game
 from .layout import Layout
 from .mirror import Mirror
 
@@ -70,6 +70,24 @@ def layout_key(metadata: dict) -> str:
     """The same for all games whose observations mean the same."""
     parts = {name: metadata.get(name) for name in ("schema", "vocabulary")}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _game(file: str, meta: dict, kinds: list[np.ndarray]) -> Game:
+    if not len(kinds[0]) or len(kinds[0]) != len(kinds[1]):
+        raise ValueError("the seats have no or not the same number of decisions")
+    seats = meta["seats"]
+    return Game(
+        file=file,
+        id=str(meta["id"]),
+        decisions=len(kinds[0]),
+        agreed=tuple(float(seat["weight"]) for seat in seats),
+        winner={"seat0": 0, "seat1": 1, "draw": -1}.get(meta["result"]),
+        teachers=tuple(str(seat["teacher"]) for seat in seats),
+        decks=tuple(str(seat["deck"]) for seat in seats),
+        bases=tuple(str(seat.get("base_deck", seat["deck"])) for seat in seats),
+        moves=tuple(int(seat["decisions"] - seat["waits"]) for seat in seats),
+        full=tuple(int((k == FULL_PROBABILITIES).sum()) for k in kinds),
+    )
 
 
 def balance(games: list[Game], most: float = MOST_WEIGHT) -> list[Game]:
@@ -120,36 +138,24 @@ class GameSet:
         named in ``unreadable``; games of two layouts are refused."""
         folder = Path(folder)
         games, unreadable, metadata, key = [], [], None, None
-        for path in game_files(folder):
-            name = path.name
+
+        def look(path: Path) -> tuple[str, dict | None, Game | Exception]:
             try:
-                meta = read_meta(path)
-                seats = meta["seats"]
-                with np.load(path) as file:
-                    kinds = [file[f"probs_kind_{s}"] for s in (0, 1)]
-                if not len(kinds[0]) or len(kinds[0]) != len(kinds[1]):
-                    raise ValueError("the seats have no or not the same number of decisions")
+                meta, kinds = read_about(path)
+                return path.name, meta["layout"], _game(path.name, meta, kinds)
             except Exception as error:  # a damaged zip raises any of a dozen kinds
-                unreadable.append(f"{name}: {error}")
-                continue
-            if metadata is None:
-                metadata, key = meta["layout"], layout_key(meta["layout"])
-            elif layout_key(meta["layout"]) != key:
-                raise ValueError(f"{name} was recorded with another observation layout or data")
-            games.append(
-                Game(
-                    file=name,
-                    id=str(meta["id"]),
-                    decisions=len(kinds[0]),
-                    agreed=tuple(float(seat["weight"]) for seat in seats),
-                    winner={"seat0": 0, "seat1": 1, "draw": -1}.get(meta["result"]),
-                    teachers=tuple(str(seat["teacher"]) for seat in seats),
-                    decks=tuple(str(seat["deck"]) for seat in seats),
-                    bases=tuple(str(seat.get("base_deck", seat["deck"])) for seat in seats),
-                    moves=tuple(int(seat["decisions"] - seat["waits"]) for seat in seats),
-                    full=tuple(int((k == FULL_PROBABILITIES).sum()) for k in kinds),
-                )
-            )
+                return path.name, None, error
+
+        with ThreadPoolExecutor(4) as readers:  # much of it is waiting for the disk
+            for name, layout, game in readers.map(look, game_files(folder)):
+                if isinstance(game, Exception):
+                    unreadable.append(f"{name}: {game}")
+                    continue
+                if metadata is None:
+                    metadata, key = layout, layout_key(layout)
+                elif layout_key(layout) != key:
+                    raise ValueError(f"{name} was recorded with another observation layout or data")
+                games.append(game)
         if not games:
             raise ValueError(f"no readable games in {folder} ({len(unreadable)} unreadable)")
         return cls(folder, balance(games), metadata, unreadable)

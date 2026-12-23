@@ -114,6 +114,12 @@ def read_meta(path: str | Path) -> dict[str, Any]:
         return _meta(data)
 
 
+def read_about(path: str | Path) -> tuple[dict[str, Any], list[np.ndarray]]:
+    """The description and each seat's ``probs_kind``, in one opening of the file."""
+    with np.load(path, allow_pickle=False) as data:
+        return _meta(data), [data[f"probs_kind_{s}"] for s in (0, 1)]
+
+
 def read_game(path: str | Path) -> RecordedGame:
     with np.load(path, allow_pickle=False) as data:
         meta = _meta(data)

@@ -97,11 +97,13 @@ The first version copies the teachers' recorded games: no self-play and no rewar
 ```sh
 python scripts/overfit.py --folder /tmp/overfit          # can it learn a few battles by heart?
 python scripts/bench_training.py --games games --size large --shapes 2x64 4x64/64
+python scripts/report_ratings.py games                   # the teachers' ratings and weights
 python scripts/train.py --run runs/first --games games   # starts the run, or goes on with it
 python scripts/play_check.py --weights runs/first/weights-0002500.pt --games 200
 ```
 
 - **Better teachers count more, once.** On each deck a teacher's influence is its agreed weight ([0003](docs/adr/0003-per-deck-rating-weights.md)). The schedule already gives the better ones more games, so a decision's weight in the loss is the agreed one over the share of that deck's decisions its teacher has. The mean is 1 and the most 3 (`MOST_WEIGHT`). `record.md` lists both numbers and the influence for every deck and teacher.
+- **How good a teacher is comes from our own games** ([0017](docs/adr/0017-ratings-corrected-by-our-games.md)). Its published rating on each deck is corrected by the results of the recorded games, once, when a run starts (`cr_generalist/ratings.py`). `report_ratings.py` prints the same table for a folder without starting a run, and how much better the corrected ratings predict games left out. `--ratings published` goes without the correction.
 - **A press of an ability that can only be refused is taught as a wait.** Until 20 ticks after a press the ability still looks ready, and teachers often press again for nothing. Their chance of doing so goes to waiting too (`useless_presses` in `loader.py`).
 - **It can be stopped at any time.** The same command goes on with the same numbers as if it had never stopped. In the run's folder, `touch stop` (or Ctrl-C) ends it after the step it is in, `touch pause` makes it idle until the file is removed, and `status.txt` says how far it is. A kill loses at most the last five minutes.
 - **It keeps out of the way**, by the same limits as the generator: short rests hold the GPU at 84 °C (`--target-c`), it idles at 88 °C until 82 °C (`--hot-c`, `--cool-c`), and `--work-share 0.6` works at most 60% of the time. Every script that uses the GPU keeps to these.

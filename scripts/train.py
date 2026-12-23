@@ -31,7 +31,11 @@ from cr_generalist.config import PRESETS
 from cr_generalist.gpu import add_limits, pace_of
 from cr_generalist.trainer import TrainConfig, Trainer
 
-CHOICES = {"size": tuple(PRESETS), "amp": ("off", "float16", "bfloat16")}
+CHOICES = {
+    "size": tuple(PRESETS),
+    "amp": ("off", "float16", "bfloat16"),
+    "ratings": ("corrected", "published"),
+}
 
 
 def main() -> int:

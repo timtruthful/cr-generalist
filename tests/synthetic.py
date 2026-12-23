@@ -188,7 +188,8 @@ def observations(la: Layout, count: int, seed: int = 0) -> tuple[np.ndarray, np.
 
 
 def write_game(folder, name: str, *, count=40, seed=0, weights=(1.0, 0.5), full=True,
-               result="seat0", document=None) -> None:  # fmt: skip
+               result="seat0", document=None, decks="ab",
+               ratings=(1500, 1400)) -> None:  # fmt: skip
     """A made-up recorded game."""
     document = document or metadata()
     la, rng = Layout(document), np.random.default_rng(seed)
@@ -211,8 +212,8 @@ def write_game(folder, name: str, *, count=40, seed=0, weights=(1.0, 0.5), full=
             }
         kind = np.full(count, FULL_PROBABILITIES if full else NO_PROBABILITIES)
         seats.append(SeatGame(obs, mask, action, kind, **probabilities))
-        about.append({"teacher": "one two".split()[seat], "deck": "ab"[seat],
-                      "weight": weights[seat], "decisions": count,
+        about.append({"teacher": "one two".split()[seat], "deck": decks[seat],
+                      "weight": weights[seat], "rating": ratings[seat], "decisions": count,
                       "waits": int((action == 0).sum())})  # fmt: skip
     meta = {"id": name, "result": result, "seats": about, "layout": document}
     games.write_game(folder, RecordedGame(tuple(seats), meta))

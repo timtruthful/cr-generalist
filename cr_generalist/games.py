@@ -20,8 +20,10 @@ JSON text: see :func:`cr_generalist.generate.describe`.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +35,8 @@ from .layout import Layout
 
 FORMAT_VERSION = 1
 NO_PROBABILITIES, FULL_PROBABILITIES = 0, 1
+END_BYTES = 1 << 16
+"""of a file, enough for the description, which is about 20,000, and the list of its arrays"""
 
 
 @dataclass
@@ -109,9 +113,17 @@ def _meta(data) -> dict[str, Any]:
 
 
 def read_meta(path: str | Path) -> dict[str, Any]:
-    """The description alone, without unpacking the observations."""
-    with np.load(path, allow_pickle=False) as data:
-        return _meta(data)
+    """The description alone. It is the last thing in the file, so one short read has it."""
+    with open(path, "rb", buffering=0) as file:
+        file.seek(max(file.seek(0, os.SEEK_END) - END_BYTES, 0))
+        end = file.read(END_BYTES)
+    try:
+        with zipfile.ZipFile(io.BytesIO(end)) as data:
+            text = np.lib.format.read_array(io.BytesIO(data.read("meta.npy")), allow_pickle=False)
+        return _meta({"meta": text})
+    except (zipfile.BadZipFile, ValueError):  # a longer one
+        with np.load(path, allow_pickle=False) as data:
+            return _meta(data)
 
 
 def read_about(path: str | Path) -> tuple[dict[str, Any], list[np.ndarray]]:

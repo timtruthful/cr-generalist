@@ -1,6 +1,6 @@
 # 0003. Weight imitation games by the bot's per-deck rating
 
-- Status: Accepted
+- Status: Accepted; the rating behind the weight is superseded by [0017](0017-ratings-corrected-by-our-games.md)
 - Date: 2026-12-22
 
 ## Context

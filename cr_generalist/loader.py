@@ -27,9 +27,11 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from .games import FULL_PROBABILITIES, game_files, read_about, read_game
+from .games import FULL_PROBABILITIES, game_files, read_about, read_game, read_meta
 from .layout import Layout
 from .mirror import Mirror
+from .ratings import Corrected, correct
+from .schedule import weights as agreed_weights
 
 MOST_WEIGHT = 3.0
 """the most a decision counts in the loss, where 1 is the mean. A teacher with very few games on a
@@ -45,7 +47,8 @@ class Game:
     id: str
     decisions: int
     agreed: tuple[float, float]
-    """the weight of each seat's teacher on its deck, as recorded: 1 for the best"""
+    """the weight of each seat's teacher on its deck: 1 for the best. As recorded, which is by the
+    published ratings, or by the corrected ones"""
     winner: int | None
     """the seat that won, -1 for a draw, None where there is no result"""
     teachers: tuple[str, str]
@@ -58,6 +61,10 @@ class Game:
     """how many decisions of each seat have the teacher's own probabilities"""
     weights: tuple[float, float] = (0.0, 0.0)
     """how much each decision of a seat counts in the loss: see :func:`balance`"""
+    ratings: tuple[float, float] | None = None
+    """the published rating of each seat's teacher on its deck"""
+    normal: bool = True
+    """both teachers played at their author's temperature"""
 
     def outcome(self, seat: int) -> float | None:
         """1 won, 0 drawn, -1 lost."""
@@ -76,6 +83,7 @@ def _game(file: str, meta: dict, kinds: list[np.ndarray]) -> Game:
     if not len(kinds[0]) or len(kinds[0]) != len(kinds[1]):
         raise ValueError("the seats have no or not the same number of decisions")
     seats = meta["seats"]
+    ratings = tuple(float(seat["rating"]) for seat in seats if seat.get("rating") is not None)
     return Game(
         file=file,
         id=str(meta["id"]),
@@ -87,7 +95,40 @@ def _game(file: str, meta: dict, kinds: list[np.ndarray]) -> Game:
         bases=tuple(str(seat.get("base_deck", seat["deck"])) for seat in seats),
         moves=tuple(int(seat["decisions"] - seat["waits"]) for seat in seats),
         full=tuple(int((k == FULL_PROBABILITIES).sum()) for k in kinds),
+        ratings=ratings if len(ratings) == 2 else None,
+        normal=not any(seat.get("more_random") for seat in seats),
     )
+
+
+def weigh(games: list[Game], corrected: Corrected | None) -> list[Game]:
+    """The games with their weights, by the corrected ratings if there are any."""
+    if corrected is not None:
+        agreed = {deck: agreed_weights(of) for deck, of in corrected.ratings.items()}
+        games = [
+            replace(game, agreed=tuple(
+                agreed[base][teacher] if own > 0 else 0.0
+                for base, teacher, own in zip(game.bases, game.teachers, game.agreed, strict=True)
+            ))
+            for game in games
+        ]  # fmt: skip
+    return balance(games)
+
+
+def described(folder: str | Path) -> tuple[list[Game], int]:
+    """The games of a folder by their descriptions alone, which is quick: enough for ratings and
+    weights, not to train on. And how many files could not be read."""
+
+    def look(path: Path) -> Game | None:
+        try:
+            meta = read_meta(path)
+            return _game(path.name, meta, [np.empty(seat["decisions"]) for seat in meta["seats"]])
+        except Exception:  # as in GameSet.scan
+            return None
+
+    with ThreadPoolExecutor(8) as readers:
+        found = list(readers.map(look, game_files(folder)))
+    games = [game for game in found if game is not None]
+    return games, len(found) - len(games)
 
 
 def balance(games: list[Game], most: float = MOST_WEIGHT) -> list[Game]:
@@ -127,15 +168,25 @@ def balance(games: list[Game], most: float = MOST_WEIGHT) -> list[Game]:
 class GameSet:
     """The games of a folder, all of one observation layout."""
 
-    def __init__(self, folder: str | Path, games: list[Game], metadata: dict, unreadable=()):
+    def __init__(
+        self,
+        folder: str | Path,
+        games: list[Game],
+        metadata: dict,
+        unreadable=(),
+        corrected: Corrected | None = None,
+    ):
         self.folder, self.games, self.metadata = Path(folder), games, metadata
+        self.corrected = corrected
+        """the ratings the weights come from; None if they are the published ones"""
         self.unreadable: list[str] = list(unreadable)
         self.layout = Layout(metadata)
 
     @classmethod
-    def scan(cls, folder: str | Path) -> GameSet:
+    def scan(cls, folder: str | Path, ratings: str = "published") -> GameSet:
         """Reads what every file says of its game. A file that cannot be read is left out and
-        named in ``unreadable``; games of two layouts are refused."""
+        named in ``unreadable``; games of two layouts are refused. The weights come from the
+        ``published`` ratings or from the ``corrected`` ones, fitted on all these games."""
         folder = Path(folder)
         games, unreadable, metadata, key = [], [], None, None
 
@@ -158,13 +209,15 @@ class GameSet:
                 games.append(game)
         if not games:
             raise ValueError(f"no readable games in {folder} ({len(unreadable)} unreadable)")
-        return cls(folder, balance(games), metadata, unreadable)
+        corrected = correct(games) if ratings == "corrected" else None
+        return cls(folder, weigh(games, corrected), metadata, unreadable, corrected)
 
     def save(self, path: str | Path) -> None:
         document = {
             "games": [list(asdict(game).values()) for game in self.games],
             "metadata": self.metadata,
             "unreadable": self.unreadable,
+            "corrected": None if self.corrected is None else asdict(self.corrected),
         }
         Path(path).write_text(json.dumps(document), encoding="utf-8")
 
@@ -177,7 +230,11 @@ class GameSet:
             Game(**{n: tuple(v) if isinstance(v, list) else v for n, v in zip(names, row)})  # noqa: B905
             for row in document["games"]
         ]
-        return cls(folder, games, document["metadata"], document["unreadable"])
+        corrected = document.get("corrected")
+        return cls(
+            folder, games, document["metadata"], document["unreadable"],
+            corrected and Corrected(**corrected),
+        )  # fmt: skip
 
     def split(self, share: float) -> tuple[list[Game], list[Game]]:
         """The games to train on and the games to check with, ``share`` of them. It goes by the
@@ -209,24 +266,47 @@ def summary(games: list[Game]) -> dict:
     }  # fmt: skip
 
 
-def influence(games: list[Game]) -> str:
-    """A table for the run record: on each deck, what each teacher's weight was agreed to be, what
-    share of the decisions it has, what they count in the loss, and the influence that gives it."""
+def influence(games: list[Game], corrected: Corrected | None = None) -> str:
+    """A table for the run record: on each deck, each teacher's published and corrected rating and
+    the games the correction rests on, the weight agreed for that rating, what share of the
+    decisions it has, what they count in the loss, and the influence that gives it."""
     kept: defaultdict[tuple[str, str], np.ndarray] = defaultdict(lambda: np.zeros(3))
+    published = {}
     for g in games:
         for key in zip(g.bases, g.teachers, g.agreed, g.weights, strict=True):
             kept[key[:2]] += g.decisions * np.array([1.0, *key[2:]])
+        published.update(zip(zip(g.bases, g.teachers, strict=True), g.ratings or (), strict=False))
     decks: defaultdict[str, np.ndarray] = defaultdict(lambda: np.zeros(3))
     for (base, _), sums in kept.items():
         decks[base] += sums
-    lines = ["| Deck | Teacher | Agreed weight | Decisions | Weight in the loss | Influence |",
-             "|---|---|---|---|---|---|"]  # fmt: skip
+    heads = ("Deck", "Teacher", "Published", "Corrected", "Games fitted", "Agreed weight",
+             "Decisions", "Weight in the loss", "Influence")  # fmt: skip
+    lines = [f"| {' | '.join(heads)} |", "|---" * len(heads) + "|"]
     for (base, teacher), (count, agreed, weight) in sorted(kept.items()):
+        rating = f"{published[base, teacher]:.0f}" if (base, teacher) in published else "-"
+        own = "- | -"
+        if corrected is not None:
+            own = f"{corrected.ratings[base][teacher]:.0f} | {corrected.games[base][teacher]}"
         lines.append(
-            f"| {base} | {teacher} | {agreed / count:.3f} | {count / decks[base][0]:.1%} "
+            f"| {base} | {teacher} | {rating} | {own} | {agreed / count:.3f} "
+            f"| {count / decks[base][0]:.1%} "
             f"| {weight / count:.3f} | {weight / max(decks[base][2], 1e-9):.1%} |"
         )
     return "\n".join(lines)
+
+
+def teachers_table(games: list[Game], corrected: Corrected | None) -> str:
+    """:func:`influence` of all games, those kept to check with included, and what it rests on."""
+    if corrected is None:
+        about = "The weights come from the published ratings."
+    else:
+        teacher, deck, both = corrected.widths
+        about = (
+            f"The weights come from ratings corrected by {corrected.fitted:,} games at normal "
+            f"temperature. Typical size of a correction, as chosen: {teacher:.0f} points per "
+            f"teacher, {deck:.0f} per deck, {both:.0f} per teacher on a deck (0: left out)."
+        )
+    return f"{about}\n\n{influence(games, corrected)}"
 
 
 def useless_presses(observations: np.ndarray, actions: np.ndarray, layout: Layout) -> np.ndarray:

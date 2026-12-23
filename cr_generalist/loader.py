@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +31,10 @@ from .games import FULL_PROBABILITIES, game_files, read_game, read_meta
 from .layout import Layout
 from .mirror import Mirror
 
+MOST_WEIGHT = 3.0
+"""the most a decision counts in the loss, where 1 is the mean. A teacher with very few games on a
+deck would need more to have its agreed influence, and those few games would be learned by heart"""
+
 
 @dataclass(frozen=True)
 class Game:
@@ -40,16 +44,20 @@ class Game:
     """below the data folder"""
     id: str
     decisions: int
-    weights: tuple[float, float]
-    """how much each seat's moves count"""
+    agreed: tuple[float, float]
+    """the weight of each seat's teacher on its deck, as recorded: 1 for the best"""
     winner: int | None
     """the seat that won, -1 for a draw, None where there is no result"""
     teachers: tuple[str, str]
     decks: tuple[str, str]
+    bases: tuple[str, str]
+    """the popular deck each was made from by swapping cards, or is"""
     moves: tuple[int, int]
     """how many decisions of each seat did something"""
     full: tuple[int, int]
     """how many decisions of each seat have the teacher's own probabilities"""
+    weights: tuple[float, float] = (0.0, 0.0)
+    """how much each decision of a seat counts in the loss: see :func:`balance`"""
 
     def outcome(self, seat: int) -> float | None:
         """1 won, 0 drawn, -1 lost."""
@@ -62,6 +70,40 @@ def layout_key(metadata: dict) -> str:
     """The same for all games whose observations mean the same."""
     parts = {name: metadata.get(name) for name in ("schema", "vocabulary")}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def balance(games: list[Game], most: float = MOST_WEIGHT) -> list[Game]:
+    """The games with the weights of the loss, so that on each deck every teacher's influence, its
+    decisions times their weight, is in proportion to its agreed weight.
+
+    The schedule already gives the better teachers more games. Multiplying the loss by the agreed
+    weight as well would count it twice. So a seat's weight is the agreed one over the share its
+    teacher has of the decisions on that popular deck, swapped versions included. The mean over
+    each deck's decisions is 1, so decks count by their decisions, not by how many of their teachers
+    are good. No weight is above ``most``."""
+    decisions: Counter = Counter()
+    agreed: Counter = Counter()
+    for game in games:
+        for base, teacher, weight in zip(game.bases, game.teachers, game.agreed, strict=True):
+            if weight > 0:
+                decisions[base, teacher] += game.decisions
+                agreed[base, teacher] += game.decisions * weight
+    of_deck: Counter = Counter()
+    total: defaultdict[str, float] = defaultdict(float)
+    for (base, teacher), count in decisions.items():
+        of_deck[base] += count
+        total[base] += agreed[base, teacher] / count
+
+    def weight(base: str, teacher: str, own: float) -> float:
+        if own <= 0:
+            return 0.0
+        share = decisions[base, teacher] / of_deck[base]
+        return min(own / total[base] / share, most)
+
+    return [
+        replace(game, weights=tuple(map(weight, game.bases, game.teachers, game.agreed)))
+        for game in games
+    ]
 
 
 class GameSet:
@@ -99,17 +141,18 @@ class GameSet:
                     file=name,
                     id=str(meta["id"]),
                     decisions=len(kinds[0]),
-                    weights=tuple(float(seat["weight"]) for seat in seats),
+                    agreed=tuple(float(seat["weight"]) for seat in seats),
                     winner={"seat0": 0, "seat1": 1, "draw": -1}.get(meta["result"]),
                     teachers=tuple(str(seat["teacher"]) for seat in seats),
                     decks=tuple(str(seat["deck"]) for seat in seats),
+                    bases=tuple(str(seat.get("base_deck", seat["deck"])) for seat in seats),
                     moves=tuple(int(seat["decisions"] - seat["waits"]) for seat in seats),
                     full=tuple(int((k == FULL_PROBABILITIES).sum()) for k in kinds),
                 )
             )
         if not games:
             raise ValueError(f"no readable games in {folder} ({len(unreadable)} unreadable)")
-        return cls(folder, games, metadata, unreadable)
+        return cls(folder, balance(games), metadata, unreadable)
 
     def save(self, path: str | Path) -> None:
         document = {
@@ -145,10 +188,6 @@ class GameSet:
 
 def summary(games: list[Game]) -> dict:
     """What a run record says of its data."""
-    teachers: dict[str, list[float]] = {}
-    for game in games:
-        for teacher, weight in zip(game.teachers, game.weights, strict=True):
-            teachers.setdefault(teacher, []).append(weight)
     decisions = 2 * sum(game.decisions for game in games)
     return {
         "games": len(games),
@@ -158,9 +197,30 @@ def summary(games: list[Game]) -> dict:
         "decks": len({deck for game in games for deck in game.decks}),
         "results": dict(Counter("none" if g.winner is None else "draw" if g.winner < 0
                                 else f"seat {g.winner}" for g in games)),
-        "teachers": {name: {"seats": len(w), "mean_weight": round(float(np.mean(w)), 4)}
-                     for name, w in sorted(teachers.items())},
+        "seats_by_teacher": dict(sorted(Counter(t for g in games for t in g.teachers).items())),
+        "most_weight": MOST_WEIGHT,
+        "seats_at_most_weight": sum(w >= MOST_WEIGHT for g in games for w in g.weights),
     }  # fmt: skip
+
+
+def influence(games: list[Game]) -> str:
+    """A table for the run record: on each deck, what each teacher's weight was agreed to be, what
+    share of the decisions it has, what they count in the loss, and the influence that gives it."""
+    kept: defaultdict[tuple[str, str], np.ndarray] = defaultdict(lambda: np.zeros(3))
+    for g in games:
+        for key in zip(g.bases, g.teachers, g.agreed, g.weights, strict=True):
+            kept[key[:2]] += g.decisions * np.array([1.0, *key[2:]])
+    decks: defaultdict[str, np.ndarray] = defaultdict(lambda: np.zeros(3))
+    for (base, _), sums in kept.items():
+        decks[base] += sums
+    lines = ["| Deck | Teacher | Agreed weight | Decisions | Weight in the loss | Influence |",
+             "|---|---|---|---|---|---|"]  # fmt: skip
+    for (base, teacher), (count, agreed, weight) in sorted(kept.items()):
+        lines.append(
+            f"| {base} | {teacher} | {agreed / count:.3f} | {count / decks[base][0]:.1%} "
+            f"| {weight / count:.3f} | {weight / max(decks[base][2], 1e-9):.1%} |"
+        )
+    return "\n".join(lines)
 
 
 class SeatStream:

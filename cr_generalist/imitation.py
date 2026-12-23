@@ -55,7 +55,8 @@ def _share(probabilities: Tensor, open_: Tensor) -> tuple[Tensor, Tensor]:
 
 
 def imitation_loss(out: Output, batch: Batch, weights: LossWeights) -> tuple[Tensor, Tensor]:
-    """The summed loss of a batch, each decision times its seat's weight, and the sums
+    """The summed loss of a batch, each decision times its seat's weight
+    (:func:`~cr_generalist.loader.balance`), and the sums
     :func:`report` makes numbers of. The caller divides by the number of decisions."""
     policy, la = out.policy, out.policy.model.layout
     action, full, valid = batch.action.flatten(), batch.full.flatten(), batch.valid.flatten()

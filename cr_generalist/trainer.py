@@ -20,7 +20,7 @@ from torch import nn
 from .cardtable import CardTable
 from .config import preset
 from .imitation import LossWeights, imitation_loss, no_sums, report
-from .loader import Game, GameSet, Lanes, summary
+from .loader import Game, GameSet, Lanes, influence, summary
 from .mirror import Mirror
 from .model import Model
 from .pace import Limits, Pace
@@ -191,6 +191,7 @@ class Trainer:
                 "Parameters": f"{self.model.parameter_counts()['total']:,}",
                 "Starting weights": Path(start_from).name if start_from else "none, from scratch",
             },
+            teachers=influence(self.train_games),
         )
         self.record.log(0, 0, "started")
 

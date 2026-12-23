@@ -101,6 +101,7 @@ python scripts/train.py --run runs/first --games games   # starts the run, or go
 python scripts/play_check.py --weights runs/first/weights-0002500.pt --games 200
 ```
 
+- **Better teachers count more, once.** On each deck a teacher's influence is its agreed weight ([0003](docs/adr/0003-per-deck-rating-weights.md)). The schedule already gives the better ones more games, so a decision's weight in the loss is the agreed one over the share of that deck's decisions its teacher has. The mean is 1 and the most 3 (`MOST_WEIGHT`). `record.md` lists both numbers and the influence for every deck and teacher.
 - **It can be stopped at any time.** The same command goes on with the same numbers as if it had never stopped. In the run's folder, `touch stop` (or Ctrl-C) ends it after the step it is in, `touch pause` makes it idle until the file is removed, and `status.txt` says how far it is. A kill loses at most the last five minutes.
 - **It keeps out of the way**, by the same limits as the generator: short rests hold the GPU at 84 °C (`--target-c`), it idles at 88 °C until 82 °C (`--hot-c`, `--cool-c`), and `--work-share 0.6` works at most 60% of the time. Every script that uses the GPU keeps to these.
 - **If the network does not fit in memory, keep its size and give up time:** fewer `--lanes` with more `--accumulate` is the same step in smaller parts, `--read-slice` works part of the forward pass out twice, and only a shorter `--length` costs the memory something.

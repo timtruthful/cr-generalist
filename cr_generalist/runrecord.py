@@ -48,12 +48,12 @@ class RunRecord:
         self.folder, self.name = folder, name
         self.file, self.curves = folder / "record.md", folder / "curves.csv"
 
-    def begin(self, *, setting: dict, data: dict, facts: dict[str, str]) -> None:
+    def begin(self, *, setting: dict, data: dict, facts: dict[str, str], teachers: str) -> None:
         lines = [f"# {self.name}", "", f"Started {_now()}.", ""]
         lines += [f"- {what}: {value}" for what, value in facts.items()]
         for title, values in (("Setting", setting), ("Data", data)):
             lines += ["", f"## {title}", "", "```json", json.dumps(values, indent=2), "```"]
-        lines += ["", "## Log", "", ""]
+        lines += ["", "## Teachers", "", teachers, "", "## Log", "", ""]
         self.file.write_text("\n".join(lines), encoding="utf-8")
 
     def log(self, step: int, seen: int, text: str) -> None:

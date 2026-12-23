@@ -79,12 +79,12 @@ class CardVectors:
 
     def __call__(self, rows: Tensor) -> Tensor:
         """The vectors of table rows ``(decisions, ...)``."""
-        stats = self.stats[rows]
+        stats = F.embedding(rows, self.stats)
         if self.hidden is not None:
             names = self.cards.name[rows]
             hide = self.hidden.gather(1, names.flatten(1)).view(names.shape)
             stats = stats * ~hide[..., None]
-        return self.learned[rows] + stats
+        return F.embedding(rows, self.learned) + stats
 
 
 class SlotEncoder(nn.Module):
@@ -199,13 +199,19 @@ class MapReader(nn.Module):
         self.whole = nn.Linear(config.unit_width, channels)
         self.ground = nn.Parameter(torch.randn(channels, self.rows, self.cols) * 0.02)
         self.blocks = nn.Sequential(*(MapBlock(channels) for _ in range(config.map_blocks)))
+        self.group = 128
+        """how many maps go through the convolutions at a time. For 256 at once cuDNN takes another
+        way to the gradient, which on a GTX 1650 is five times slower for each map"""
 
     def forward(self, tokens: Tensor, whole: Tensor, tiles: Tensor) -> Tensor:
         values = self.place(tokens)
         field = values.new_zeros(len(values), self.rows * self.cols, values.shape[-1])
         field = field.scatter_add(1, tiles[..., None].expand_as(values), values)
         field = field.transpose(1, 2).unflatten(2, (self.rows, self.cols))
-        return self.blocks(field + self.ground + self.whole(whole)[..., None, None])
+        field = field + self.ground + self.whole(whole)[..., None, None]
+        if len(field) <= self.group:
+            return self.blocks(field)
+        return torch.cat([self.blocks(part) for part in field.split(self.group)])
 
 
 @dataclass

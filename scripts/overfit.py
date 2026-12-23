@@ -92,7 +92,7 @@ def main():
     parser.add_argument("--accumulate", type=int, default=1)
     parser.add_argument("--learning-rate", type=float, default=5e-4)
     parser.add_argument("--device", default="cpu")
-    parser.add_argument("--amp", default="bfloat16", choices=("off", "float16", "bfloat16"))
+    parser.add_argument("--amp", default="off", choices=("off", "float16", "bfloat16"))
     parser.add_argument("--threads", type=int, default=3)
     parser.add_argument("--card-table", default=os.environ.get("CARD_TABLE"))
     add_limits(parser)

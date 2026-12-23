@@ -1,10 +1,11 @@
 """Measures the real training step on recorded games: memory, speed, and the time for a pass.
 
-    python scripts/bench_training.py --games games/ --size large --shapes 4x64 8x64 8x64/64
+    python scripts/bench_training.py --games games/ --size large --shapes 2x64 3x64 4x64/64
 
 A shape is LANESxLENGTH, with /SLICE to read the units and the map in slices of so many decisions
 (``Model.read_slice``: less memory, more time). A step has all a run does: the reading of the games,
-the mirroring, the loss and the optimizer.
+the mirroring, the loss and the optimizer, once for ``--accumulate`` such passes. Memory grows with
+the fullest boards met, so measure long enough to meet some.
 
 The card is kept within the temperature limits as in a run, and that decides how fast a long run
 is. So each line first warms up (``--warm-seconds``), then is timed for ``--seconds`` with the rests
@@ -40,8 +41,8 @@ def measure(args, table, size: str, amp: str, shape: str) -> None:
     cuda = torch.device(args.device).type == "cuda"
     amp = amp if cuda else "off"
     label = f"{size:<7} {amp:<9} {shape:<10}"
-    config = TrainConfig(size=size, lanes=lanes, length=length, accumulate=1, passes=10_000,
-                         amp=amp, check_share=0.0)  # fmt: skip
+    config = TrainConfig(size=size, lanes=lanes, length=length, accumulate=args.accumulate,
+                         passes=10_000, amp=amp, check_share=0.0)  # fmt: skip
     if cuda:
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
@@ -97,8 +98,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--games", type=Path, required=True)
     parser.add_argument("--size", nargs="+", choices=PRESETS, default=["large"])
-    parser.add_argument("--shapes", nargs="+", default=["4x64"])
-    parser.add_argument("--amp", nargs="+", default=["bfloat16"])
+    parser.add_argument("--shapes", nargs="+", default=["2x64"])
+    parser.add_argument("--accumulate", type=int, default=TrainConfig.accumulate)
+    parser.add_argument("--amp", nargs="+", default=[TrainConfig.amp])
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--warm-seconds", type=float, default=60)
     parser.add_argument("--seconds", type=float, default=60)

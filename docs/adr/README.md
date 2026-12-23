@@ -18,4 +18,5 @@ One file per decision: `NNNN-short-title.md`, numbered in order. A decision that
 | [0012](0012-training-only-privileged-value.md) | The value may see the enemy's hand and elixir during training | Accepted |
 | [0013](0013-size-target.md) | Aim for about 15M parameters | Accepted |
 | [0014](0014-card-stats.md) | Card stats as a starting point, the learned vector carries most | Accepted |
-| [0015](0015-measuring-progress.md) | Measure against several opponents, with cr-rl held out | Accepted |
+| [0015](0015-measuring-progress.md) | Measure against several opponents, with cr-rl held out | Accepted; held-out bot superseded by [0016](0016-first-version.md) |
+| [0016](0016-first-version.md) | First version: imitation only, on 86 cards, with Buttercup held out | Accepted |

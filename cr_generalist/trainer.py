@@ -1,9 +1,9 @@
 """Training the network to copy the teachers' recorded games (docs/adr/0002).
 
 One :class:`Trainer` is one run. Its folder holds everything of it: the setting, the list of
-games, the last checkpoint, the weights kept, the curves, the record and the status line. Made
-again on the same folder it goes on from the last checkpoint, with the same numbers as if it had
-never stopped.
+games, the last checkpoint, the weights kept, a backup of the checkpoint with each of them, the
+curves, the record and the status line. Made again on the same folder it goes on from the last
+checkpoint, with the same numbers as if it had never stopped.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from torch import nn
 
 from .cardtable import CardTable
 from .config import preset
-from .imitation import LossWeights, imitation_loss, no_sums, report
+from .imitation import GAME_SUMS, LossWeights, imitation_loss, no_sums, report
 from .loader import Game, GameSet, Lanes, summary, teachers_table
 from .mirror import Mirror
 from .model import Model
@@ -68,7 +68,7 @@ class TrainConfig:
     """steps, for a row of the curves"""
     check_every: int = 1000
     keep_every: int = 2500
-    """steps between the weights that are kept for good"""
+    """steps between the weights that are kept for good, each with a backup of the checkpoint"""
 
 
 FIXED = ("size", "lanes", "length", "accumulate", "seed", "ratings", "check_share")
@@ -149,6 +149,8 @@ class Trainer:
         self.sums = no_sums(self.device)
         self.norms = [0.0, 0]
         self.not_finite_in_a_row = 0
+        self._kept: int | None = None
+        """the step whose weights this process wrote last"""
         self.pace = pace or Pace(self.folder, Limits(hot_c=None, free_gb=0))
         self.status = StatusLine(self.folder / "status.txt", self.lanes.total)
         self.coolings, self.cooling_seconds, self.paused_seconds = 0, 0.0, 0.0
@@ -201,6 +203,7 @@ class Trainer:
             teachers=teachers_table(self.data.games, self.data.corrected),
         )
         self.record.log(0, 0, "started")
+        self._set_aside()
 
     def _resume(self, saved: dict, change: str | None) -> None:
         cards = self.model.cards
@@ -222,6 +225,7 @@ class Trainer:
             torch.cuda.set_rng_state(saved["random_cuda"], self.device)
         self.record.rewind(self.step)
         self.record.log(self.step, self.seen, f"went on, code {commit()}")
+        self._set_aside()
         if self._changed:
             what = ", ".join(f"{k} from {a} to {b}" for k, (a, b) in self._changed.items())
             self.record.log(self.step, self.seen, f"**changed** {what}. Why: {change}")
@@ -229,7 +233,18 @@ class Trainer:
             self.record.log(self.step, self.seen, f"**note** {change}")
         self.say(f"going on from step {self.step:,}, {self.seen:,} of {self.lanes.total:,}")
 
+    def _set_aside(self) -> None:
+        """What a run left that went further than this one is now is not this one's."""
+        if names := self.record.set_aside(self.step):
+            what = f"moved to abandoned/, as from after this step: {', '.join(names)}"
+            self.record.log(self.step, self.seen, what)
+            self.say(what)
+
     def save(self) -> None:
+        self._save(self.state_file)
+        self._saved_at = time.monotonic()
+
+    def _save(self, path: Path) -> None:
         cuda = torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None
         cards = self.model.cards
         save_whole(
@@ -241,17 +256,20 @@ class Trainer:
                 "sums": self.sums, "norms": self.norms,
                 "random": torch.get_rng_state(), "random_cuda": cuda,
             },
-            self.state_file,
+            path,
         )  # fmt: skip
-        self._saved_at = time.monotonic()
 
     def keep(self) -> Path:
-        """Writes the weights to a file of their own, which is never overwritten."""
+        """Writes the weights to a file of their own, and a backup of the checkpoint beside it.
+        Files of this step that another process left are replaced: they may be of a stretch that
+        was abandoned by going back to a backup."""
         path = self.folder / f"weights-{self.step:07d}.pt"
-        if not path.exists():
+        if self._kept != self.step:
             scratch = path.with_suffix(".new")
             self.model.save(scratch)
             scratch.replace(path)
+            self._save(self.folder / f"state-{self.step:07d}.pt")
+            self._kept = self.step
         self.record.log(self.step, self.seen, f"kept {path.name}")
         return path
 
@@ -265,11 +283,11 @@ class Trainer:
         fall = c.final_rate + (1 - c.final_rate) * (1 + math.cos(math.pi * done)) / 2
         return c.learning_rate * fall * min((self.step + 1) / max(c.warmup_steps, 1), 1.0)
 
-    def _forward(self, model: Model, batch, state):
+    def _forward(self, model: Model, batch, state, by_game=None):
         with torch.autocast(**self.cast):
             enemy = batch.enemy if self.weights.value else None
             out = model.sequence(batch.obs, batch.mask, state, batch.start, enemy)
-            loss, sums = imitation_loss(out, batch, self.weights)
+            loss, sums = imitation_loss(out, batch, self.weights, by_game)
         # A state that is not finite would spoil the rest of its game: keep the one before.
         new = [part.detach().float() for part in out.state]
         sound = torch.stack([part.isfinite().all(-1) for part in new]).all(0)[..., None]
@@ -401,7 +419,8 @@ class Trainer:
             }
         )  # fmt: skip
         self.say(
-            f"{kind:<6} {self.step:>7,}  act {numbers['act_loss']:.4f} "
+            f"{kind:<6} {self.step:>7,}  loss {numbers['loss']:.4f} "
+            f"(floor {numbers['loss_floor']:.4f})  act {numbers['act_loss']:.4f} "
             f"(floor {numbers['act_floor']:.4f}, learned {numbers['act_learned']:.0%}, "
             f"recall {numbers['act_recall']:.0%}, precision {numbers['act_precision']:.0%})  "
             f"card {numbers['option_loss']:.3f} ({numbers['option_accuracy']:.0%})  "
@@ -417,18 +436,24 @@ class Trainer:
     @torch.no_grad()
     def check(self, games: list[Game], kind: str) -> dict | None:
         """The numbers on some games as they were played, neither mirrored nor learned from.
-        None if asked to stop meanwhile."""
+        None if asked to stop meanwhile. Those of the ``final`` check are also written game by
+        game, to compare two runs on the same games."""
         lanes = Lanes(
             self.data, games, lanes=self.config.lanes, length=self.config.length, shuffle=False,
             say=self.say,
         )  # fmt: skip
         state, sums = self.model.initial_state(self.config.lanes), no_sums(self.device)
+        by_game = None
+        if kind == "final":
+            by_game = sums.new_zeros(len(games), len(GAME_SUMS))
         self.model.eval()
         try:
             while not lanes.finished:
                 if not self._wait():
                     return None
-                _, part, state = self._forward(self.model, lanes.batch().to(self.device), state)
+                _, part, state = self._forward(
+                    self.model, lanes.batch().to(self.device), state, by_game
+                )
                 sums += part
                 float(sums[0])  # wait for the GPU, so that the time worked is known
                 self.status.write(f"{kind} of {len(games)} games", self.seen, self.pace)
@@ -437,7 +462,22 @@ class Trainer:
             lanes.close()
         numbers = report(sums)
         self._row(kind, numbers, 0.0, math.nan)
+        if by_game is not None:
+            self._write_games(games, by_game.tolist())
         return numbers
+
+    def _write_games(self, games: list[Game], by_game: list[list[float]]) -> None:
+        """Each game's sums over both seats, in which a decision counts by its seat's weight, as in
+        the check's own numbers. ``decisions`` are plain."""
+        rows = []
+        for game, values in zip(games, by_game, strict=True):
+            row = dict(zip(GAME_SUMS, values, strict=True))
+            row["decisions"] = int(row["decisions"])
+            if row["decisions"]:  # else no seat of it counts, or it could not be read
+                loss = sum(values[2:]) / row["can"] if row["can"] else math.nan
+                rows.append({"game": game.id, "step": self.step, **row, "loss": loss})
+        if rows:
+            self.record.games(rows)
 
 
 def _groups(model: Model, decay: float) -> list[dict]:

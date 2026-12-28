@@ -1,11 +1,13 @@
 import csv
 import math
+import shutil
 
 import pytest
 import synthetic
 import torch
 from test_model import TINY
 
+from cr_generalist import imitation as imitation_module
 from cr_generalist import trainer as trainer_module
 from cr_generalist.imitation import LossWeights, imitation_loss, report
 from cr_generalist.loader import GameSet, Lanes
@@ -90,6 +92,44 @@ def test_saved_probabilities_are_the_target(tmp_path):
     total = torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])
     assert total.norm() < 1e-2 * batch.valid.sum()
     assert numbers["act_rate"] == pytest.approx(1, abs=1e-3)
+
+
+def test_the_combined_loss_by_hand(tmp_path):
+    """Every step's cross-entropy, weighted by the seat, over the decisions that could act."""
+    model, batch = one_batch(tmp_path, full=True)
+    batch.full[1] = False  # one seat with saved probabilities, one without
+    out = forward(model, batch)
+    la, policy = model.layout, out.policy
+    act, option = (p.detach().double() for p in policy.step_log_probabilities())
+    total = floor = can = 0.0
+    for i, action in enumerate(batch.action.flatten().tolist()):
+        seat, t = divmod(i, batch.action.shape[1])
+        weight = float(batch.weight[seat, t])
+        if not batch.mask[seat, t, 1:].any():
+            continue
+        can += weight
+        saved, plays = seat == 0, 0 < action < la.first_ability
+        slot = (action - 1) // la.tiles if plays else la.hand_slots + action - la.first_ability
+        # Each step: how much it counts, the target and what the network says.
+        chance = float(batch.p_act[seat, t]) if saved else float(action > 0)
+        steps = [(1.0, torch.tensor([1 - chance, chance]), act[i])]
+        if saved:
+            steps.append((chance, batch.p_option[seat, t], option[i]))
+        elif action > 0:
+            steps.append((1.0, torch.eye(la.options)[slot], option[i]))
+        if plays:
+            tiles = policy.tile_log_probabilities(torch.tensor([slot]), torch.tensor([i]))[0]
+            played = torch.eye(la.tiles)[(action - 1) % la.tiles]
+            steps.append((1.0, batch.p_tile[seat, t] if saved else played, tiles.detach()))
+        for counts, target, says in steps:
+            target = target.double() * says.isfinite()
+            target = target / target.sum()
+            some = target > 0
+            total -= weight * counts * float((target[some] * says[some]).sum())
+            floor -= weight * counts * float((target[some] * target[some].log()).sum())
+    numbers = report(imitation_loss(out, batch, LossWeights(option=3.0, value=0.5))[1])
+    assert numbers["loss"] == pytest.approx(total / can, rel=1e-4)
+    assert numbers["loss_floor"] == pytest.approx(floor / can, rel=1e-4)
 
 
 def test_a_move_the_mask_closes_teaches_nothing(tmp_path):
@@ -198,6 +238,106 @@ def first_row(path) -> dict:
     return rows(path)[0]
 
 
+def without_speed(path) -> list[dict]:
+    return [{k: v for k, v in row.items() if k != "speed"} for row in rows(path)]
+
+
+def test_going_back_to_a_backup(tmp_path, games):
+    """It gives what never stopping gives, and nothing of the abandoned stretch stays in place."""
+    whole, folder = tmp_path / "whole", tmp_path / "run"
+    final = make(whole, games, keep_every=3).run()
+    pace = StopAt(folder, 8)
+    first = pace.trainer = make(folder, games, keep_every=3, pace=pace)
+    assert first.run() is None
+    # The abandoned stretch differs, as it would after a change, and got to its end.
+    for name in ("weights-0000006.pt", "state-0000006.pt", "weights-0000099.pt"):
+        (folder / name).write_bytes(b"abandoned")
+    (folder / "final-games.csv").write_text("game,step\ng0,99\n")
+
+    shutil.copy(folder / "state-0000003.pt", folder / "state.pt")
+    again = make(folder, games, keep_every=3)
+    assert again.step == 3
+    late = {"weights-0000006.pt", "state-0000006.pt", "weights-0000099.pt", "final-games.csv"}
+    assert {file.name for file in (folder / "abandoned").iterdir()} == late
+    assert not any((folder / name).exists() for name in late)
+    assert (folder / "weights-0000003.pt").exists() and (folder / "state-0000003.pt").exists()
+    assert "moved to abandoned/" in again.record.file.read_text()
+
+    assert again.run() == pytest.approx(final, nan_ok=True)
+    assert without_speed(folder / "curves.csv") == without_speed(whole / "curves.csv")
+    assert rows(folder / "final-games.csv") == rows(whole / "final-games.csv")
+    kept = sorted(file.name for file in whole.glob("weights-*.pt"))
+    assert len(kept) > 3 and kept == sorted(file.name for file in folder.glob("weights-*.pt"))
+    for name in kept:
+        a, b = (Model.load(at / name, again.layout, synthetic.table()) for at in (whole, folder))
+        for x, y in zip(a.parameters(), b.parameters(), strict=True):
+            assert torch.equal(x, y)
+
+
+def test_stale_weights_of_the_same_step_are_replaced(tmp_path, games):
+    folder = tmp_path / "run"
+    pace = StopAt(folder, 3)
+    first = pace.trainer = make(folder, games, pace=pace)
+    first.run()
+    (folder / "weights-0000003.pt").write_bytes(b"of another run")
+    path = make(folder, games).keep()
+    model = Model.load(path, first.layout, synthetic.table())
+    assert torch.equal(model.act[-1].weight, first.model.act[-1].weight)
+
+
+def test_a_run_from_before_the_new_files_goes_on(tmp_path, games):
+    """Its curves get the columns they did not have, empty in the old rows."""
+    folder = tmp_path / "run"
+    pace = StopAt(folder, 6)
+    first = pace.trainer = make(folder, games, pace=pace)
+    first.run()
+    curves, new = folder / "curves.csv", ("loss", "loss_floor")
+    old = [{k: v for k, v in row.items() if k not in new} for row in rows(curves)]
+    with curves.open("w", newline="") as file:
+        writer = csv.DictWriter(file, list(old[0]))
+        writer.writeheader()
+        writer.writerows(old)
+    assert make(folder, games).run() is not None
+    after = rows(curves)
+    assert len(after) > len(old)
+    for a, b in zip(after, old, strict=False):
+        assert a == {**b, "loss": "", "loss_floor": ""}
+    for row in after[len(old) :]:
+        assert None not in row and float(row["loss"]) > float(row["loss_floor"])
+
+
+def test_the_last_check_game_by_game(tmp_path, monkeypatch):
+    """Several games in a batch, of other lengths and weights, one seat that does not count: the
+    games' sums add up to the check's, and each is what a check of that game alone gives."""
+    folder = tmp_path / "games"
+    folder.mkdir()
+    for i, weights in enumerate([(1.0, 0.5), (0.3, 1.0), (1.0, 0.0), (0.6, 0.6), (0.2, 1.0)]):
+        synthetic.write_game(folder, f"g{i}", count=9 + 8 * i, seed=i, full=i % 2 == 0,
+                             weights=weights, decks="ab" if i < 3 else "cd")  # fmt: skip
+    trainer = make(tmp_path / "run", folder, check_share=0.0)
+    listed = trainer.data.games
+    seen, good = [], trainer_module.imitation_loss
+
+    def watched(*arguments):
+        loss, sums = good(*arguments)
+        seen.append(sums)
+        return loss, sums
+
+    monkeypatch.setattr(trainer_module, "imitation_loss", watched)
+    numbers = trainer.check(listed, "final")
+    whole = dict(zip(imitation_module._SUMS, sum(seen).tolist(), strict=True))
+    table = rows(tmp_path / "run/final-games.csv")
+    assert [row["game"] for row in table] == [game.id for game in listed]
+    assert [int(row["decisions"]) for row in table] == [18, 34, 25, 66, 82]
+    for name in imitation_module.GAME_SUMS:
+        assert sum(float(row[name]) for row in table) == pytest.approx(whole[name], rel=1e-5)
+    losses = [float(row["loss"]) * float(row["can"]) for row in table]
+    assert sum(losses) / whole["can"] == pytest.approx(numbers["loss"], rel=1e-5)
+    for game, row in zip(listed, table, strict=True):
+        alone = trainer.check([game], "check")
+        assert float(row["loss"]) == pytest.approx(alone["loss"], rel=1e-4)
+
+
 def test_a_change_needs_a_reason_and_some_are_refused(tmp_path, games):
     pace = StopAt(tmp_path / "run", 2)
     first = pace.trainer = make(tmp_path / "run", games, pace=pace)
@@ -218,8 +358,8 @@ def test_steps_that_are_not_finite_are_skipped_and_end_the_run(tmp_path, games):
     before = weights_of(trainer).clone()
     good, trainer._forward = trainer._forward, None
 
-    def broken(model, batch, state):
-        loss, sums, kept = good(model, batch, state)
+    def broken(*arguments):
+        loss, sums, kept = good(*arguments)
         return loss * math.nan, sums, kept
 
     trainer._forward = broken
@@ -228,7 +368,7 @@ def test_steps_that_are_not_finite_are_skipped_and_end_the_run(tmp_path, games):
     assert trainer.skipped == 25 and torch.equal(weights_of(trainer), before)
 
 
-def test_kept_weights_load_and_are_never_overwritten(tmp_path, games):
+def test_kept_weights_load_and_are_written_once(tmp_path, games):
     trainer = make(tmp_path / "run", games)
     path = trainer.keep()
     model = Model.load(path, trainer.layout, synthetic.table())

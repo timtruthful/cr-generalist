@@ -2,15 +2,18 @@
 
 ``record.md`` states the setting at the start and then only grows: starts, stops, changes with
 their reasons, kept weights and final numbers, each with its time and step. Copy it to
-``docs/runs/<run>.md``. The curves are in ``curves.csv``. Neither holds a path of the computer.
+``docs/runs/<run>.md``. The curves are in ``curves.csv``, the last check's numbers for each game in
+``final-games.csv``. None holds a path of the computer.
 """
 
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 import platform
+import re
 import subprocess
 import time
 from collections import deque
@@ -47,6 +50,7 @@ class RunRecord:
     def __init__(self, folder: Path, name: str):
         self.folder, self.name = folder, name
         self.file, self.curves = folder / "record.md", folder / "curves.csv"
+        self.final_games = folder / "final-games.csv"
 
     def begin(self, *, setting: dict, data: dict, facts: dict[str, str], teachers: str) -> None:
         lines = [f"# {self.name}", "", f"Started {_now()}.", ""]
@@ -66,12 +70,42 @@ class RunRecord:
             file.write(f"\n{title}:\n\n```json\n{json.dumps(rounded, indent=2)}\n```\n\n")
 
     def curve(self, row: dict) -> None:
-        new = not self.curves.exists()
+        head, old = [], []
+        if self.curves.exists():
+            with self.curves.open(encoding="utf-8", newline="") as file:
+                reader = csv.DictReader(file)
+                head = list(reader.fieldnames or [])
+                if not row.keys() <= set(head):
+                    old = list(reader)
+        if not row.keys() <= set(head):  # a new file, or one from before a column was added
+            head = [*row, *(name for name in head if name not in row)]
+            replace_text(self.curves, _table(head, old))
         with self.curves.open("a", encoding="utf-8", newline="") as file:
-            writer = csv.DictWriter(file, list(row))
-            if new:
-                writer.writeheader()
-            writer.writerow({k: f"{v:.6g}" if isinstance(v, float) else v for k, v in row.items()})
+            csv.DictWriter(file, head).writerow(
+                {k: f"{v:.6g}" if isinstance(v, float) else v for k, v in row.items()}
+            )
+
+    def games(self, rows: list[dict]) -> None:
+        """The last check's numbers for each game, all of the step in their column ``step``."""
+        replace_text(self.final_games, _table(list(rows[0]), rows))
+
+    def set_aside(self, step: int) -> list[str]:
+        """Moves what is from after a step into the folder ``abandoned``, and says what: kept
+        weights, backups and the numbers of a last check. The run is about to make its own."""
+        late = [
+            file
+            for file in sorted(self.folder.iterdir())
+            if (name := re.fullmatch(r"(?:weights|state)-(\d+)\.pt", file.name))
+            and int(name[1]) > step
+        ]
+        if self.final_games.exists():
+            with self.final_games.open(encoding="utf-8", newline="") as file:
+                if int(next(csv.DictReader(file))["step"]) > step:
+                    late.append(self.final_games)
+        for file in late:
+            (self.folder / "abandoned").mkdir(exist_ok=True)
+            os.replace(file, self.folder / "abandoned" / file.name)
+        return [file.name for file in late]
 
     def rewind(self, step: int) -> None:
         """Drops the curves' rows after a step: what a killed run wrote after its last checkpoint
@@ -121,6 +155,14 @@ class StatusLine:
             hours = left.total_seconds() / 3600
             parts.append(f"{hours:.1f} h left, about {end:%Y-%m-%d %H:%M} if it runs through")
         replace_text(self.file, " | ".join(parts) + "\n")
+
+
+def _table(head: list[str], rows: list[dict]) -> str:
+    text = io.StringIO()
+    writer = csv.DictWriter(text, head, extrasaction="ignore", lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return text.getvalue()
 
 
 def replace_text(path: Path, text: str) -> None:

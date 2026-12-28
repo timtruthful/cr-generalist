@@ -11,6 +11,18 @@ The same command starts a run and goes on with it. In the run's folder:
   (``--save-minutes``)
 - ``record.md`` and ``curves.csv``: what was done and how it went, for ``docs/runs``
 - ``weights-*.pt``: kept weights, for ``scripts/play_check.py``
+- ``state-*.pt``: with each of them, a backup of the whole checkpoint
+- ``final-games.csv``: the last check's numbers for each game, to compare two runs game by game
+
+To go back to a backup, stop the run, copy the backup over the checkpoint and give the same command
+as always::
+
+    cp runs/first/state-0002500.pt runs/first/state.pt
+
+The run goes on from that step with the same numbers as if it had never gone further. What it had
+made after that step is moved to ``abandoned/`` in its folder, where a later time replaces files of
+the same name; its rows in ``curves.csv`` are dropped. Delete what is not needed: a backup is about
+three times the size of the weights.
 
 The options under "the computer" may differ each time. The others are the run's setting: to change
 one during a run, say why with ``--change``, and it goes into the record.

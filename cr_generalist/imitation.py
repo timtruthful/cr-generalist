@@ -33,6 +33,8 @@ _SUMS = (
     "tiles", "tile_ce", "tile_floor", "tile_right", "tile_near",
     "values", "value_error", "value_right", "value_decided",
 )  # fmt: skip
+GAME_SUMS = ("decisions", "can", "act_ce", "option_ce", "tile_ce")
+"""of the sums, those that can be had for each game apart"""
 
 
 @dataclass(frozen=True)
@@ -54,10 +56,13 @@ def _share(probabilities: Tensor, open_: Tensor) -> tuple[Tensor, Tensor]:
     return kept / total.clamp(min=1e-6), total[..., 0] > 1e-3
 
 
-def imitation_loss(out: Output, batch: Batch, weights: LossWeights) -> tuple[Tensor, Tensor]:
+def imitation_loss(
+    out: Output, batch: Batch, weights: LossWeights, by_game: Tensor | None = None
+) -> tuple[Tensor, Tensor]:
     """The summed loss of a batch, each decision times its seat's weight
     (:func:`~cr_generalist.loader.balance`), and the sums
-    :func:`report` makes numbers of. The caller divides by the number of decisions."""
+    :func:`report` makes numbers of. The caller divides by the number of decisions. To ``by_game``,
+    a row for each of the lanes' games, each game's own :data:`GAME_SUMS` are added."""
     policy, la = out.policy, out.policy.model.layout
     action, full, valid = batch.action.flatten(), batch.full.flatten(), batch.valid.flatten()
     weight = batch.weight.flatten()
@@ -108,6 +113,13 @@ def imitation_loss(out: Output, batch: Batch, weights: LossWeights) -> tuple[Ten
             w.sum(), (w * tile_ce).sum(), (w * _entropy(target_tile)).sum(),
             (w * (off == 0)).sum(), (w * (off <= 1)).sum(),
         ]  # fmt: skip
+        if by_game is not None:
+            of_tile = by_game[:, GAME_SUMS.index("tile_ce")]
+            of_tile.index_add_(0, batch.game.flatten()[where], (w * tile_ce).detach().double())
+    if by_game is not None:
+        rest = [valid, on_can, on_can * act_ce, on_option * option_ce]
+        rest = torch.stack([part.detach().double() for part in rest], -1)
+        by_game[:, : rest.shape[-1]].index_add_(0, batch.game.flatten(), rest)
 
     act_sum, option_sum = (on_can * act_ce).sum(), (on_option * option_ce).sum()
     loss = act_sum + weights.option * option_sum + weights.tile * tile_sums[1]
@@ -146,6 +158,8 @@ def report(sums: Tensor) -> dict[str, float]:
     """Numbers for people. Losses are in nats; ``*_floor`` is the teacher's own uncertainty, which
     is what a perfect copy would score.
 
+    - ``loss``: the three steps together for each decision where acting is possible, the one number
+      to compare networks by. The value is not in it, nor are the loss's own weights of the steps
     - ``act_learned``: how far the act-or-wait loss got from that of a network that only knows how
       often the teacher acts (0) to a perfect copy's (1); below 0 for one that always waits
     - ``act_rate``: how often the network would act over how often the teacher does
@@ -164,9 +178,12 @@ def report(sums: Tensor) -> dict[str, float]:
     rate = over("act_teacher", "can")
     base = 0.0 if not 0 < rate < 1 else -rate * math.log(rate) - (1 - rate) * math.log(1 - rate)
     act, floor = over("act_ce", "can"), over("act_floor", "can")
+    steps = "act", "option", "tile"
     return {
         "decisions": s["decisions"],
         "closed": s["closed"],
+        "loss": sum(over(f"{step}_ce", "can") for step in steps),
+        "loss_floor": sum(over(f"{step}_floor", "can") for step in steps),
         "act_loss": act,
         "act_floor": floor,
         "act_learned": (base - act) / (base - floor) if base - floor > 1e-9 else math.nan,

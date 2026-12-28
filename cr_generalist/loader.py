@@ -422,6 +422,8 @@ class Batch:
     weight: Tensor
     outcome: Tensor
     """1 won, 0 drawn, -1 lost, NaN where there is no result"""
+    game: Tensor
+    """the number of its game in the list the lanes were given; 0 where not valid"""
 
     def to(self, device) -> Batch:
         moved = (getattr(self, f.name).to(device, non_blocking=True) for f in fields(self))
@@ -447,6 +449,7 @@ class Lanes:
     ):
         self.data, self.games, self.length, self.seed = data, games, length, seed
         self.mirror, self.mirror_probability, self.shuffle = mirror, mirror_probability, shuffle
+        self._number = {game.file: g for g, game in enumerate(games)}
         self.seats = [(g, s) for g in range(len(games)) for s in (0, 1) if games[g].weights[s] > 0]
         if not self.seats:
             raise ValueError("no game has a seat that counts")
@@ -550,14 +553,16 @@ class Lanes:
         }
         valid = np.zeros(shape, bool)
         weight, outcome = np.zeros(shape, np.float32), np.full(shape, np.nan, np.float32)
+        number = np.zeros(shape, np.int64)
         for b, t, count, game, chunk in parts:
             where = b, slice(t, t + count)
             for name, values in chunk.items():
                 whole[name][where][..., : values.shape[-1] if values.ndim > 1 else None] = values
             valid[where], weight[where] = True, game.weight
+            number[where] = self._number[game.game.file]
             if game.outcome is not None:
                 outcome[where] = game.outcome
-        whole.update(start=starts, valid=valid, weight=weight, outcome=outcome)
+        whole.update(start=starts, valid=valid, weight=weight, outcome=outcome, game=number)
         return Batch(**{name: torch.from_numpy(values) for name, values in whole.items()})
 
     # -- resuming ------------------------------------------------------------------------------

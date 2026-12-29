@@ -51,6 +51,7 @@ from .teachers import (
 )
 
 DECISION_TICKS = 5
+TICK_MS = 50
 PLAY_DELAY_TICKS = 20
 LEVEL = 11
 MASK_VERSION = 2
@@ -80,7 +81,8 @@ class Config:
     limits: Limits = field(default_factory=Limits)
 
     @staticmethod
-    def read(path: str | Path) -> Config:
+    def read(path: str | Path, held_out: bool = False) -> Config:
+        """``held_out`` lets the held-out bot be listed: only to measure against it."""
         path = Path(path).resolve()
         with open(path, "rb") as file:
             document = tomllib.load(file)
@@ -96,7 +98,8 @@ class Config:
         )
         if not teachers or len({t.name for t in teachers}) != len(teachers):
             raise ValueError("the config must list teachers, each under its own name")
-        refuse_held_out(teachers)
+        if not held_out:
+            refuse_held_out(teachers)
         return config
 
     def schedule(self, facts: Mapping[str, CardFacts]) -> Schedule:
@@ -194,6 +197,11 @@ class Live:
 
 
 class Generator:
+    HELD_OUT = False
+    """whether the held-out bot may play: never in games that are trained on"""
+    SUFFIX = ".npz"
+    write = staticmethod(write_game)
+
     def __init__(
         self,
         config: Config,
@@ -209,8 +217,9 @@ class Generator:
         self.entries = {entry.name: entry for entry in config.teachers}
         self.teachers = teachers
         self.hashes = {name: entry.weights_sha256() for name, entry in self.entries.items()}
-        for name, sha in self.hashes.items():
-            refuse_held_out_weights(name, sha)
+        if not self.HELD_OUT:
+            for name, sha in self.hashes.items():
+                refuse_held_out_weights(name, sha)
         self.live = [Live(open_battle()) for _ in range(config.battles)]
         first = self.live[0].battle
         self._check_rules(first)
@@ -295,9 +304,12 @@ class Generator:
         for part in self.folder.glob("*.part"):
             part.unlink()
 
+    def _games(self) -> list[ScheduledGame]:
+        return self.schedule.games(self.config.games)
+
     def _missing(self) -> deque[tuple[ScheduledGame, int]]:
         """The games still to play, each with the attempt it is on."""
-        done = {path.stem for path in self.folder.glob("*.npz")}
+        done = {path.stem for path in self.folder.glob(f"*{self.SUFFIX}")}
         failed: Counter = Counter()
         log = self.folder / "discarded.jsonl"
         if log.exists():
@@ -306,7 +318,7 @@ class Generator:
                     failed[json.loads(line)["id"]] += 1
                 except json.JSONDecodeError:
                     pass  # cut short by a kill
-        games = self.schedule.games(self.config.games)
+        games = self._games()
         self.done_before = sum(game.id in done for game in games)
         self.given_up = sum(failed[g.id] >= ATTEMPTS and g.id not in done for g in games)
         return deque(
@@ -452,8 +464,9 @@ class Generator:
             while len(self._writing) >= 2:  # each waiting game holds its observations
                 self._collect(wait=True)
             job = self._writer.submit(
-                _keep, self.folder, live.seats, self._describe(live, info), self.kept_layout
-            )
+                _keep, self.write, self.folder, live.seats, self._describe(live, info),
+                self.kept_layout,
+            )  # fmt: skip
             self._writing.append((live.game, live.attempt, job))
             self._next(place)
         elif len(live.seats[0].actions) >= MAX_DECISIONS:
@@ -563,7 +576,9 @@ def _write_text(path: Path, text: str) -> None:
     os.replace(part, path)
 
 
-def _keep(folder: Path, seats: Sequence[Seat], meta: dict[str, Any], layout: dict) -> Path:
+def _keep(
+    write: Callable, folder: Path, seats: Sequence[Seat], meta: dict[str, Any], layout: dict
+) -> Path:
     """Checks and writes one finished game."""
     game = RecordedGame(tuple(seat.record() for seat in seats), {**meta, "layout": layout})
     for seat, about in zip(game.seats, meta["seats"], strict=True):
@@ -571,7 +586,7 @@ def _keep(folder: Path, seats: Sequence[Seat], meta: dict[str, Any], layout: dic
     found = problems(game)
     if found:
         raise BadGameError("; ".join(found))
-    return write_game(folder, game)
+    return write(folder, game)
 
 
 def count_plays(seat: SeatGame, layout: Layout) -> dict[str, Any]:
@@ -582,6 +597,8 @@ def count_plays(seat: SeatGame, layout: Layout) -> dict[str, Any]:
     hand = seat.observations[cards][:, list(la.header["hand_card"])]
     names = [la.vocabulary[i] for i in hand[np.arange(len(slot)), slot]]
     elixir = seat.observations[:, la.one("elixir")] / la.scales["elixir_scale"]
+    bar = np.maximum(seat.observations[:, la.one("full_bar_ms")], 1)
+    lost = np.where(elixir >= la.max_elixir, la.max_elixir * DECISION_TICKS * TICK_MS / bar, 0)
     return {
         "decisions": len(actions),
         "waits": int((actions == 0).sum()),
@@ -590,10 +607,13 @@ def count_plays(seat: SeatGame, layout: Layout) -> dict[str, Any]:
         "abilities": int((actions >= la.first_ability).sum()),
         "mean_elixir": round(float(elixir.mean()), 2),
         "full_elixir": round(float((elixir >= FULL_ELIXIR * la.max_elixir).mean()), 3),
+        "wasted_elixir": round(float(lost.sum()), 1),
     }
 
 
-def generate(config: Config, say: Callable[[str], None] = print) -> tuple[int, str | None]:
+def generate(
+    config: Config, say: Callable[[str], None] = print, kind: type[Generator] = Generator
+) -> tuple[int, str | None]:
     """Plays a config's games in crforge. How many were written, and why it stopped early."""
     from .battles import open_battles
 
@@ -612,7 +632,7 @@ def generate(config: Config, say: Callable[[str], None] = print) -> tuple[int, s
         battle.set_autoreset(False)
         return battle
 
-    generator = Generator(config, facts, teachers, open_battle, pace, say)
+    generator = kind(config, facts, teachers, open_battle, pace, say)
     pace.catch_signals()  # after the JVM has started, which takes them for itself
     written = generator.run()
     return written, pace.reason

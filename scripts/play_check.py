@@ -22,13 +22,11 @@ import torch
 
 from cr_generalist.cardtable import CardTable
 from cr_generalist.decks import Deck
-from cr_generalist.generate import DECISION_TICKS, MAX_DECISIONS
+from cr_generalist.generate import DECISION_TICKS, MAX_DECISIONS, TICK_MS
 from cr_generalist.gpu import add_limits, pace_of
 from cr_generalist.layout import Layout
 from cr_generalist.model import Model
 from cr_generalist.scripted import decks_to_play, open_by_the_rules, scripted_bot
-
-TICK_MS = 50
 
 
 def interval(wins: float, games: int) -> tuple[float, float]:

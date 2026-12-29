@@ -114,4 +114,20 @@ python scripts/play_check.py --weights runs/first/weights-0002500.pt --games 200
 
 Most decisions are waits, so each step of a move is reported apart. Read `act_learned` first: 0 is a network that only knows how often the teacher acts, 1 is a perfect copy, and one that always waits is below 0. To compare networks, `loss` is all three steps together for each decision where acting is possible, and `final-games.csv` has it for each game of the last check. Where a teacher's probabilities are saved, a perfect copy's loss is not 0 but the teacher's own uncertainty, the `floor` columns.
 
+### Win rates against other bots
+
+`scripts/win_rate.py` plays saved weights against one bot, as [0015](docs/adr/0015-measuring-progress.md) asks. The opponents are the `[[teachers]]` of a config like the generator's, kept outside this repository, and here the held-out bot may be one.
+
+```sh
+python scripts/win_rate.py opponents.toml --opponent my-bot --weights runs/first/weights-0002500.pt --pairs 100
+python scripts/win_rate.py opponents.toml --opponent my-bot --weights runs/first/weights-0002500.pt --pairs 200  # 100 more
+```
+
+- **Each battle is played twice** with the two players changed over, so neither a deck nor a seat counts. The 95% interval is worked out over these pairs. The decks and seeds are the same for every opponent and all weights.
+- **It prints** the score, wins, draws and losses, our score with each deck, and how both played: cards, abilities, waits, elixir wasted, and whether the opponent took part.
+- **The network's moves are drawn from its own chances.** `--temperature` sharpens the card and the tile, `--act-temperature` acting or waiting, and `--greedy` always takes the likeliest step.
+- **More games are added, never mixed.** Results are kept apart for each opponent, weights and playing rule. Only what happened in a game is kept, not its observations, so training cannot read it.
+
+`cr_generalist/player.py` is the network behind the same `Teacher` interface as the bots.
+
 For simulator research only. Not affiliated with or endorsed by Supercell.

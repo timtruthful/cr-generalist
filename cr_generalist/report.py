@@ -14,11 +14,11 @@ import numpy as np
 from .games import RecordedGame, game_files, problems, read_game, read_meta
 
 
-def _points(meta: Mapping[str, Any], seat: int) -> float:
+def points(meta: Mapping[str, Any], seat: int) -> float:
     return {"draw": 0.5, f"seat{seat}": 1.0}.get(meta["result"], 0.0)
 
 
-def _table(head: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
+def table(head: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
     rows = [[str(cell) for cell in row] for row in rows]
     widths = [max(map(len, column)) for column in zip(head, *rows, strict=True)]
     return [
@@ -28,6 +28,38 @@ def _table(head: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
         ).rstrip()
         for row in (head, *rows)
     ]  # fmt: skip
+
+
+def players(metas: Sequence[Mapping[str, Any]]) -> list[str]:
+    """How each teacher did and played, a row each."""
+    by_teacher = defaultdict(list)
+    for m in metas:
+        for s, seat in enumerate(m["seats"]):
+            by_teacher[seat["teacher"]].append((m, s, seat))
+
+    def played(seat) -> int:
+        return sum(seat["plays"].values())
+
+    rows = []
+    for name, own in sorted(by_teacher.items()):
+        them = [seat for _, _, seat in own]
+        plays = sum(map(played, them))
+        refused = sum(sum(seat["refused"].values()) for seat in them)
+        rows.append([
+            name, len(own), f"{fmean(points(m, s) for m, s, _ in own):.1%}",
+            f"{plays / len(own):.1f}", f"{fmean(x['abilities'] for x in them):.1f}",
+            f"{sum(x['waits'] for x in them) / sum(x['decisions'] for x in them):.1%}",
+            f"{fmean(x['mean_elixir'] for x in them):.1f}",
+            f"{fmean(x['full_elixir'] for x in them):.1%}",
+            f"{refused / max(plays, 1):.2%}", min(map(played, them)),
+            f"{fmean(x['weight'] for x in them):.2f}",
+        ])  # fmt: skip
+    lines = ["teachers (refused: plays that could not run a second after they were given)"]
+    lines += table(
+        ["", "seats", "score", "cards", "abilities", "waits", "elixir", "full", "refused",
+         "fewest cards", "weight"], rows,
+    )  # fmt: skip
+    return lines
 
 
 def summary(metas: Sequence[Mapping[str, Any]], size: int, discarded: Sequence[Mapping]) -> str:
@@ -44,57 +76,35 @@ def summary(metas: Sequence[Mapping[str, Any]], size: int, discarded: Sequence[M
         f"swapped decks {fmean(m['swapped'] for m in metas):.1%}, more random "
         f"{fmean(m['more_random'] for m in metas):.1%} of games and "
         f"{fmean(s['more_random'] for _, _, s in seats):.1%} of seats",
-        f"seat 0 scores {fmean(_points(m, 0) for m in metas):.1%}, draws "
+        f"seat 0 scores {fmean(points(m, 0) for m in metas):.1%}, draws "
         f"{fmean(m['result'] == 'draw' for m in metas):.1%}",
         f"discarded tries: {len(discarded)}; illegal actions kept: "
         f"{sum(s['illegal'] for _, _, s in seats)}",
     ]
     lines += [f"  {k} x {why}" for why, k in Counter(d["why"] for d in discarded).most_common(5)]
 
-    by_teacher = defaultdict(list)
     by_deck = defaultdict(list)
     pairs = defaultdict(list)
     for m, s, seat in seats:
-        by_teacher[seat["teacher"]].append((m, s, seat))
         by_deck[seat["base_deck"]].append((m, s, seat))
         other = m["seats"][1 - s]["teacher"]
         if seat["teacher"] < other:
-            pairs[seat["teacher"], other].append(_points(m, s))
+            pairs[seat["teacher"], other].append(points(m, s))
 
-    def played(seat) -> int:
-        return sum(seat["plays"].values())
-
-    rows = []
-    for name, own in sorted(by_teacher.items()):
-        them = [seat for _, _, seat in own]
-        plays = sum(map(played, them))
-        refused = sum(sum(seat["refused"].values()) for seat in them)
-        rows.append([
-            name, len(own), f"{fmean(_points(m, s) for m, s, _ in own):.1%}",
-            f"{plays / len(own):.1f}", f"{fmean(x['abilities'] for x in them):.1f}",
-            f"{sum(x['waits'] for x in them) / sum(x['decisions'] for x in them):.1%}",
-            f"{fmean(x['mean_elixir'] for x in them):.1f}",
-            f"{fmean(x['full_elixir'] for x in them):.1%}",
-            f"{refused / max(plays, 1):.2%}", min(map(played, them)),
-            f"{fmean(x['weight'] for x in them):.2f}",
-        ])  # fmt: skip
-    lines += ["", "teachers (refused: plays that could not run a second after they were given)"]
-    lines += _table(
-        ["", "seats", "score", "cards", "abilities", "waits", "elixir", "full", "refused",
-         "fewest cards", "weight"], rows,
-    )  # fmt: skip
+    names = sorted({seat["teacher"] for _, _, seat in seats})
+    lines += ["", *players(metas)]
     lines += ["", "teacher pairs (score of the first)"]
-    lines += _table(
+    lines += table(
         ["", "games", "score"],
         [[f"{a} - {b}", len(p), f"{fmean(p):.1%}"] for (a, b), p in sorted(pairs.items())],
     )
     lines += ["", "decks (score, and seats by teacher)"]
-    lines += _table(
-        ["", "seats", "swapped", "score", *sorted(by_teacher)],
+    lines += table(
+        ["", "seats", "swapped", "score", *names],
         [
             [deck, len(own), sum(seat["deck"] != deck for _, _, seat in own),
-             f"{fmean(_points(m, s) for m, s, _ in own):.1%}",
-             *(sum(seat["teacher"] == t for _, _, seat in own) for t in sorted(by_teacher))]
+             f"{fmean(points(m, s) for m, s, _ in own):.1%}",
+             *(sum(seat["teacher"] == t for _, _, seat in own) for t in names)]
             for deck, own in sorted(by_deck.items())
         ],
     )  # fmt: skip

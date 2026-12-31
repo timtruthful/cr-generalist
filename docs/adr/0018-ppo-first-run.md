@@ -47,7 +47,7 @@ A bot is drawn with weight max(w(1 - w), 0.03), where w is our recent score agai
 ### Learning
 
 - One pass over each round of 512 decisions a battle, about 65 finished games, in sequences of 64 that start from the memory the player had there. An unchanged network gives each move exactly the chance the player gave it.
-- Adam without weight decay. The rate is as high as stays stable: it starts at 1e-4 and is steered by the KL to the policy that played, aiming at 0.01 an update, between 3e-5 and 3e-4. An update ends early above 0.03.
+- Adam without weight decay. The rate starts at its upper limit of 5e-5. The KL to the policy that played can lower it, down to 1e-5: it aims at 0.01 an update. Minibatches hold 6,000 decisions. An update ends early above 0.03.
 - PPO clip 0.2, gradient clip 0.5, value loss 0.25. The value sees the enemy's hand and elixir ([0012](0012-training-only-privileged-value.md)).
 - Stat hiding is off, as it would make the learner differ from the player. Half of our seats see their whole game mirrored, so mirroring costs nothing and stays exact.
 
@@ -78,6 +78,17 @@ No separate games are played automatically. Win rates against all bots, the held
 
 ## Why these numbers
 
+- **A low limit for the rate.** An update is mostly noise. Measured on 282,000 decisions of the starting network, half of an Adam step is signal only at about 1.6 million decisions, and a round has about 80,000. The KL to the player cannot see that: it reads small noisy steps as room to go faster. Three pilots of the same start, each against the starting network over 200 games:
+
+  | Round, minibatch, rate limit | Decisions | Games won | 95% range |
+  |---|---|---|---|
+  | 128 a battle, 3,000, 3e-4 | 0.83 million | 32% | 26 to 38% |
+  | 512 a battle, 6,000, 3e-4 | 0.87 million | 48.5% | 43 to 54% |
+  | 512 a battle, 6,000, 5e-5 | 0.87 million | 53.5% | 48 to 59% |
+  | the same, going on | 3.2 million | 60% | 54 to 66% |
+
+  In the first two the KL to the imitation grew with the sum of the squared steps, as a random walk does. No fault was found in rewards, seats, advantages or the games that scored it, and the start after its warm-up, which changes no move, won 52% against itself. So a pilot of less than about 1.6 million decisions cannot show whether it learns.
+- **The value's gradient reaches the shared layers.** It is half as large as the policy's and half signal at 0.1 million decisions, so its noise is not what disturbs.
 - **99.9% and not 99%.** The test is looked at after every update, and each look is another chance to be lucky. In 20,000 simulated stretches of 30 million decisions, the 99% test promoted a version that is no better in 14 to 20% of them, the 99.9% test in 2 to 4%.
 - **600 games are enough.** A true 55% version is promoted within 30 million decisions in 92% of the simulated stretches, and within 50 million in 99%. A window of 1,500 games would give 95% and 99.7%, but would judge a changing network by older games.
 - **Ending the tie.** Every known bot that went from imitation to reinforcement learning kept a KL term to its imitation policy. That suits refining a policy. Here it would hold on to what the teachers did not know.

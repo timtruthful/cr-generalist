@@ -72,10 +72,11 @@ class Reward:
 
 @dataclass(frozen=True)
 class Learning:
-    rate: float = 1e-4
+    rate: float = 5e-5
     """the rate at the start; from then on the KL to the policy that played steers it"""
-    rate_least: float = 3e-5
-    rate_most: float = 3e-4
+    rate_least: float = 1e-5
+    rate_most: float = 5e-5
+    """an update is mostly noise, and a higher rate walks along it faster than the network learns"""
     rate_step: float = 1.2
     """what the rate is multiplied or divided by when that KL is off its aim"""
     kl_aim: float = 0.01

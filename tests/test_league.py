@@ -8,14 +8,17 @@ import numpy as np
 import pytest
 
 from cr_generalist.league import League, bounds
-from cr_generalist.ppoconfig import Opponents, PPOConfig, Reward, Rules
+from cr_generalist.ppoconfig import Learning, Opponents, PPOConfig, Reward, Rules
 from cr_generalist.ppotrainer import DAY, thin_out
 
 BOTS = ("hard", "even")
 
 
+RATES = Learning(rate=1e-4, rate_least=3e-5, rate_most=3e-4)
+
+
 def league(**rules) -> League:
-    made = League(PPOConfig(rules=replace(Rules(), **rules)), BOTS)
+    made = League(PPOConfig(rules=replace(Rules(), **rules), learning=RATES), BOTS)
     made.add("v0.pt", 0)
     return made
 

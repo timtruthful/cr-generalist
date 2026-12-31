@@ -3,14 +3,14 @@
 seed = 1
 
 [play]
-battles = 64            # side by side
+battles = 96            # side by side
 rollout = 512           # decisions of each battle between two updates
 length = 64             # decisions of a sequence
 mirror = 0.5            # of our seats, those that see their whole game mirrored
 swapped = 0.25          # of the games, those on popular decks with 1 to 3 cards swapped
 random = 0.15           # of the games, those on two random decks; never against bots
 step_threads = 2
-bot_processes = 3
+bot_processes = 4
 bot_threads = 1
 
 [opponents]             # shares of the games

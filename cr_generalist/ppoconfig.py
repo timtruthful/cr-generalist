@@ -13,7 +13,7 @@ from .pace import Limits
 
 @dataclass(frozen=True)
 class Play:
-    battles: int = 64
+    battles: int = 96
     """played side by side"""
     rollout: int = 512
     """decisions of each battle between two updates: a round of about 65 finished games"""
@@ -27,7 +27,7 @@ class Play:
     """of the games, those in which both decks are drawn from all the cards; never against bots"""
     step_threads: int = 2
     """that step the battles"""
-    bot_processes: int = 3
+    bot_processes: int = 4
     bot_threads: int = 1
     """of each of these processes"""
 

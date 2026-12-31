@@ -56,7 +56,7 @@ A bot is drawn with weight max(w(1 - w), 0.03), where w is our recent score agai
 - **A small bonus for the entropy of each step**, to keep it trying what the teachers rarely did: card 0.02, tile 0.004, act 0.002.
 - **A floor under it.** The reward has nothing for variety, and the network must be free to become sure where its results justify it. Only while a step's entropy is below half its level in the warm-up does its bonus rise, up to 0.08, 0.016 and 0.006. Above the floor it goes back to the ordinary one. The levels count decisions with a real choice only.
 - **Nothing lowers exploration by itself.** Lowering a floor as the network gets stronger is a person's decision.
-- **Waiting or acting is explored by whole games too.** A random press at a single moment mostly just spends elixir and never shows what saving up is worth. So in a quarter of the seats in games against itself, the network leans towards waiting or towards acting for the whole game: one number added to the logit of acting. The learner adds the same, so each move keeps its exact chance. Games against other versions and bots never lean, so scores stay clean.
+- **Waiting or acting can be explored by whole games too.** A random press at a single moment mostly just spends elixir and never shows what saving up is worth. So in a quarter of the seats in games against itself, the network can lean towards waiting or towards acting for the whole game: one number added to the logit of acting. The learner adds the same, so each move keeps its exact chance. Games against other versions and bots never lean, so scores stay clean. **The run starts with this off** (`lean = 0`). It is tried later from a saved point of the run.
 
 An average can hide one card being given up, so the status also names the cards played least compared with the start.
 
@@ -78,7 +78,7 @@ No separate games are played automatically. Win rates against all bots, the held
 
 ## Why these numbers
 
-- **A low limit for the rate.** An update is mostly noise. Measured on 282,000 decisions of the starting network, half of an Adam step is signal only at about 1.6 million decisions, and a round has about 80,000. The KL to the player cannot see that: it reads small noisy steps as room to go faster. Three pilots of the same start, each against the starting network over 200 games:
+- **A low limit for the rate.** An update is mostly noise. Measured on 282,000 decisions of the starting network, half of an Adam step is signal only at about 1.6 million decisions, and a round has about 80,000. The KL to the player cannot see that: it reads small noisy steps as room to go faster. Three pilots from the same start, with a warm-up of 0.2 and a launch of 0.3 million decisions, each against the starting network over 200 games:
 
   | Round, minibatch, rate limit | Decisions | Games won | 95% range |
   |---|---|---|---|
@@ -87,8 +87,9 @@ No separate games are played automatically. Win rates against all bots, the held
   | 512 a battle, 6,000, 5e-5 | 0.87 million | 53.5% | 48 to 59% |
   | the same, going on | 3.2 million | 60% | 54 to 66% |
 
-  In the first two the KL to the imitation grew with the sum of the squared steps, as a random walk does. No fault was found in rewards, seats, advantages or the games that scored it, and the start after its warm-up, which changes no move, won 52% against itself. So a pilot of less than about 1.6 million decisions cannot show whether it learns.
+  The larger round came together with the floor under exploration, but no step came near its floor. Between the last two settings only the rate differs. In the first two the KL to the imitation grew with the sum of the squared steps, as a random walk does. No fault was found in rewards, seats, advantages or the games that scored it, and the start after its warm-up, which changes no move, won 52% against itself. So a pilot of less than about 1.6 million decisions cannot show whether it learns.
 - **The value's gradient reaches the shared layers.** It is half as large as the policy's and half signal at 0.1 million decisions, so its noise is not what disturbs.
+- **GAE lambda 0.95 is worth a try later.** On the same decisions it needs half as many for the same share of signal and points nearly the same way (cosine 0.90). With 0.8 it needs a sixth, but points elsewhere (0.54): it trusts more in what the value already believes.
 - **99.9% and not 99%.** The test is looked at after every update, and each look is another chance to be lucky. In 20,000 simulated stretches of 30 million decisions, the 99% test promoted a version that is no better in 14 to 20% of them, the 99.9% test in 2 to 4%.
 - **600 games are enough.** A true 55% version is promoted within 30 million decisions in 92% of the simulated stretches, and within 50 million in 99%. A window of 1,500 games would give 95% and 99.7%, but would judge a changing network by older games.
 - **Ending the tie.** Every known bot that went from imitation to reinforcement learning kept a KL term to its imitation policy. That suits refining a policy. Here it would hold on to what the teachers did not know.

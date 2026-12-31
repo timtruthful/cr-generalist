@@ -380,7 +380,7 @@ class PPOTrainer:
                 bots = ", ".join(f"{name} {mean(s):.0%} in {len(s)}"
                                  for name, s in league.against_bots.items() if s)  # fmt: skip
                 self._log("the warm-up is over: now the whole network learns. The value foresees "
-                          f"{self.play.value_explained():.0%} of the results. Score against the "
+                          f"{self._foresees()} of the results. Score against the "
                           f"bots: {bots or 'not met'}")  # fmt: skip
                 events.append(Event("begins", ""))
             return events
@@ -504,6 +504,10 @@ class PPOTrainer:
     def _bot_scores(self) -> dict[str, float]:
         return {name: mean(scores) for name, scores in self.league.against_bots.items()}
 
+    def _foresees(self) -> str:
+        share = self.play.value_explained()
+        return "an unknown share" if math.isnan(share) else f"{share:.0%}"
+
     def fading_cards(self, most: int = 5) -> list[tuple[str, float]]:
         """The cards played least often compared with the first version, and by what factor."""
         now = sum(self.cards_lately, Counter())
@@ -536,25 +540,29 @@ class PPOTrainer:
                         or "none"),
         ]  # fmt: skip
         if n:
+            shown = {k: "-" if math.isnan(v) else f"{v:.{places}{kind}}" for keys, places, kind in (
+                (("kl_last", "entropy_act", "entropy_card", "entropy_tile"), 4, "f"),
+                (("clip_share", "early", "value_explained", "value_foresees"), 0, "%"),
+                (("cards_a_game", "abilities_a_game", "wasted_a_game"), 1, "f"),
+            ) for k in keys for v in (n[k],)}  # fmt: skip
+            apart = "not measured yet"
+            if self.apart is not None:
+                apart = f"{self.apart[0]:.4f} at {self.apart[1]:,} decisions"
             lines += [
-                f"KL to the player at an update's end {n['kl_last']:.4f} | rate {league.rate:.3g} "
-                f"| clipped {n['clip_share']:.1%} | updates ended early {n['early']:.0%} | tower "
-                f"bonus {league.tower:.3g}",
-                f"imitation: tied with strength {self.tie:.3g}, KL "
-                + (
-                    "not measured"
-                    if self.apart is None
-                    else f"{self.apart[0]:.4f} at {self.apart[1]:,} decisions"
-                ),
-                f"entropy: act {n['entropy_act']:.3f}, card {n['entropy_card']:.3f}, tile "
-                f"{n['entropy_tile']:.3f} | value explains {n['value_explained']:.0%} of the "
-                f"returns, foresees {n['value_foresees']:.0%} of the results",
-                f"a game: {n['cards_a_game']:.1f} cards, {n['abilities_a_game']:.1f} abilities, "
-                f"{n['wasted_a_game']:.1f} elixir wasted | discarded games {n['discarded']:.0f}",
+                "KL to the player at an update's end {kl_last}, updates ended early {early}, "
+                "clipped {clip_share}".format(**shown)
+                + f" | rate {league.rate:.3g} | tower bonus {league.tower:.3g}",
+                f"imitation: tied with strength {self.tie:.3g}, KL {apart}",
+                "entropy: act {entropy_act}, card {entropy_card}, tile {entropy_tile} | value "
+                "explains {value_explained} of the returns, foresees {value_foresees} of the "
+                "results".format(**shown),
+                "a game: {cards_a_game} cards, {abilities_a_game} abilities, {wasted_a_game} "
+                "elixir wasted".format(**shown)
+                + f" | discarded games {n['discarded']:.0f}",
             ]
-        if fading := self.fading_cards():
-            lines.append("cards played less than at the start: "
-                         + ", ".join(f"{name} x{x:.2f}" for name, x in fading))  # fmt: skip
+        if not self.warming_up and (fading := self.fading_cards()):
+            lines.append("cards played least, as a share of what they were at the start: "
+                         + ", ".join(f"{name} {x:.0%}" for name, x in fading))  # fmt: skip
         return "\n".join(lines)
 
     def _status(self, what: str, now: bool = False) -> None:

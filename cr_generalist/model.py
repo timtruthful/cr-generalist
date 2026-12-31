@@ -215,6 +215,24 @@ class MapReader(nn.Module):
 
 
 @dataclass
+class Taken:
+    """The log-probabilities of a batch of actions, whole and step by step."""
+
+    log_prob: Tensor
+    """(decisions,), of the whole action; -inf for a closed one"""
+    act: Tensor
+    """(decisions, 2), of waiting and acting, with the lean"""
+    plain: Tensor
+    """the same without it"""
+    option: Tensor
+    """(decisions, options), of the cards and abilities given acting"""
+    where: Tensor
+    """the decisions that played a card"""
+    tiles: Tensor | None
+    """(those, tiles), for the card each played; None if none did"""
+
+
+@dataclass
 class Policy:
     """The chances of every action for a batch of decisions, in three steps."""
 
@@ -228,6 +246,8 @@ class Policy:
     """(decisions, actions), crforge's own mask"""
     shape: torch.Size
     """what the decisions' leading axes were"""
+    lean: Tensor | None = None
+    """(decisions,), added to the act step's logit: above 0 towards acting, below towards waiting"""
 
     @property
     def _open_options(self) -> Tensor:
@@ -235,10 +255,13 @@ class Policy:
         plays = self.mask[:, 1 : la.first_ability].unflatten(1, (la.hand_slots, la.tiles))
         return torch.cat([plays.any(-1), self.mask[:, la.first_ability :]], -1)
 
-    def step_log_probabilities(self) -> tuple[Tensor, Tensor]:
+    def step_log_probabilities(self, lean: bool = True) -> tuple[Tensor, Tensor]:
         """Of waiting and acting (decisions, 2), and of the cards and abilities given acting."""
         can_act = self._open_options
-        act = torch.stack([-self.act_logits, self.act_logits], -1).float() / 2
+        logits = self.act_logits.float()
+        if lean and self.lean is not None:
+            logits = logits + self.lean
+        act = torch.stack([-logits, logits], -1) / 2
         act = torch.stack([act[:, 0], act[:, 1].masked_fill(~can_act.any(-1), -torch.inf)], -1)
         return F.log_softmax(act, -1), masked_log_softmax(self.option_logits, can_act)
 
@@ -253,11 +276,12 @@ class Policy:
         open_tiles = plays[torch.arange(len(option), device=option.device), option]
         return masked_log_softmax(logits, open_tiles)
 
-    def log_prob(self, actions: Tensor) -> Tensor:
-        """The log-probability of crforge actions, one per decision; -inf for a closed one."""
+    def taken(self, actions: Tensor) -> Taken:
+        """How likely each step of some crforge actions was, one action per decision."""
         la = self.model.layout
         actions = actions.reshape(-1).long()
         act, option = self.step_log_probabilities()
+        plain = act if self.lean is None else self.step_log_probabilities(lean=False)[0]
         acts, plays = actions > 0, (actions > 0) & (actions < la.first_ability)
         slot = torch.where(plays, (actions - 1) // la.tiles, 0)
         slot = torch.where(actions >= la.first_ability,
@@ -265,11 +289,16 @@ class Policy:
         chosen = act.gather(1, acts.long()[:, None])[:, 0]
         chosen = chosen + torch.where(acts, option.gather(1, slot[:, None])[:, 0], 0.0)
         where = plays.nonzero()[:, 0]
+        tiles = None
         if len(where):  # most decisions wait: the tiles are worked out only where one is chosen
             tile = (actions[where] - 1) % la.tiles
-            tiles = self.tile_log_probabilities(slot[where], where).gather(1, tile[:, None])[:, 0]
-            chosen = chosen.index_add(0, where, tiles)
-        return chosen.view(self.shape)
+            tiles = self.tile_log_probabilities(slot[where], where)
+            chosen = chosen.index_add(0, where, tiles.gather(1, tile[:, None])[:, 0])
+        return Taken(chosen, act, plain, option, where, tiles)
+
+    def log_prob(self, actions: Tensor) -> Tensor:
+        """The log-probability of crforge actions, one per decision; -inf for a closed one."""
+        return self.taken(actions).log_prob.view(self.shape)
 
     def choose(self, greedy: bool = False, generator=None) -> tuple[Tensor, Tensor]:
         """An action for each decision, and its log-probability. ``greedy`` takes the likeliest
@@ -389,16 +418,18 @@ class Model(nn.Module):
         state: State,
         start: Tensor | None = None,
         enemy_obs: Tensor | None = None,
+        lean: Tensor | None = None,
     ) -> Output:
         """One decision of each of a batch of battles: ``obs`` (batch, seat_ints), ``mask``
         (batch, actions). ``start`` marks battles whose episode begins with this decision; their
-        state is forgotten first."""
+        state is forgotten first. ``lean`` is each battle's, see :class:`Policy`."""
         out = self.sequence(
             obs[:, None],
             mask[:, None],
             state,
             None if start is None else start[:, None],
             None if enemy_obs is None else enemy_obs[:, None],
+            None if lean is None else lean[:, None],
         )
         out.policy.shape = out.policy.shape[:1]
         return Output(out.policy, None if out.value is None else out.value[:, 0], out.state)
@@ -410,10 +441,12 @@ class Model(nn.Module):
         state: State | None = None,
         start: Tensor | None = None,
         enemy_obs: Tensor | None = None,
+        lean: Tensor | None = None,
     ) -> Output:
         """A stretch of decisions of each battle: ``obs`` (batch, time, seat_ints), ``mask``
         (batch, time, actions), ``start`` (batch, time), true at an episode's first decision.
-        ``enemy_obs`` is the other seat's observations, for the value alone."""
+        ``enemy_obs`` is the other seat's observations, for the value alone; their header is
+        enough. ``lean`` is (batch, time)."""
         batch, time = obs.shape[:2]
         state = self.initial_state(batch, obs.device) if state is None else state
         vectors = self._vectors(batch, time)
@@ -433,6 +466,7 @@ class Model(nn.Module):
             )[..., 0],
             mask=mask.flatten(0, 1).bool(),
             shape=obs.shape[:2],
+            lean=None if lean is None else lean.flatten(),
         )
         value = None
         if enemy_obs is not None:

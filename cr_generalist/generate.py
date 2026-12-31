@@ -123,6 +123,64 @@ def sharpen(probabilities: np.ndarray, factor: float) -> np.ndarray:
     return p / total
 
 
+def draw(
+    layout: Layout, rng, act: float, option: np.ndarray, tile: Callable[[int], np.ndarray],
+    factor: float = 1.0,
+) -> tuple[int, np.ndarray | None]:  # fmt: skip
+    """An action drawn from a teacher's probabilities, and those of the tiles where a card is
+    played. ``factor`` times the temperature changes which card and tile are drawn, not how often
+    the teacher acts."""
+    if not 0 <= act <= 1:
+        raise ValueError(f"a teacher acts with probability {act}")
+    if rng.random() >= act:
+        return 0, None
+    chosen = int(rng.choice(layout.options, p=sharpen(option, factor)))
+    if chosen >= layout.hand_slots:
+        return layout.ability(chosen - layout.hand_slots), None
+    tiles = np.asarray(tile(chosen))
+    place = int(rng.choice(layout.tiles, p=sharpen(tiles, factor)))
+    return 1 + chosen * layout.tiles + place, tiles
+
+
+def check_rules(battle, data_version: str) -> None:
+    """Raises RuntimeError unless a battle follows the rules at the top of this file."""
+    config = battle.metadata["config"]
+    found = {
+        "decision interval": config["decision_ticks"],
+        "play delay": battle.metadata["schema"]["play_delay_ticks"],
+        "card level": config["level"],
+        "tower level": config["tower_level"],
+        "mask rule": battle.metadata["mask_version"],
+        "data version": battle.metadata["vocabulary"]["data_version"],
+    }
+    wanted = (DECISION_TICKS, PLAY_DELAY_TICKS, LEVEL, LEVEL, MASK_VERSION, data_version)
+    for (name, value), want in zip(found.items(), wanted, strict=True):
+        if value != want:
+            raise RuntimeError(f"{name} is {value}, it must be {want}")
+
+
+def open_battle(fields: bool = False, threads: int = 1):
+    """One battle by the rules. crforge gives new decks to all battles of a vector or to none, so
+    each is a vector of its own. ``threads`` is the most of them stepped at once."""
+    from .battles import open_battles
+
+    battle = open_battles(
+        1, fields=fields, decision_ticks=DECISION_TICKS, level=LEVEL, tower_level=LEVEL,
+        mask_version=MASK_VERSION,
+        jvm_args=["-Xmx700m", "-XX:+UseSerialGC", f"-XX:ActiveProcessorCount={threads}"],
+    )  # fmt: skip
+    battle.set_autoreset(False)
+    return battle
+
+
+def wasted_elixir(observations: np.ndarray, layout: Layout) -> np.ndarray:
+    """What each decision lost at a full bar, in elixir."""
+    la = layout
+    elixir = observations[..., la.one("elixir")] / la.scales["elixir_scale"]
+    bar = np.maximum(observations[..., la.one("full_bar_ms")], 1)
+    return np.where(elixir >= la.max_elixir, la.max_elixir * DECISION_TICKS * TICK_MS / bar, 0)
+
+
 class BadGameError(Exception):
     """This game can't be kept; the message says why."""
 
@@ -149,23 +207,12 @@ class Seat:
         self.masks.append(np.packbits(mask != 0))
 
     def draw(self, act: float, option: np.ndarray, tile: Callable[[int], np.ndarray]) -> int:
-        """Draws an action from a teacher's probabilities and keeps them. More random play changes
-        which card and tile are drawn, not how often the teacher acts."""
-        la = self.layout
+        """Draws an action from a teacher's probabilities and keeps them."""
         self.p_act.append(float(act))
         self.p_option.append(np.asarray(option, np.float16))
-        self.p_tile.append(None)
-        if not 0 <= act <= 1:
-            raise ValueError(f"a teacher acts with probability {act}")
-        if self.rng.random() >= act:
-            return 0
-        chosen = int(self.rng.choice(la.options, p=sharpen(option, self.factor)))
-        if chosen >= la.hand_slots:
-            return la.ability(chosen - la.hand_slots)
-        tiles = np.asarray(tile(chosen))
-        self.p_tile[-1] = tiles.astype(np.float16)
-        place = int(self.rng.choice(la.tiles, p=sharpen(tiles, self.factor)))
-        return 1 + chosen * la.tiles + place
+        action, tiles = draw(self.layout, self.rng, act, option, tile, self.factor)
+        self.p_tile.append(None if tiles is None else tiles.astype(np.float16))
+        return action
 
     def record(self) -> SeatGame:
         la, t = self.layout, len(self.actions)
@@ -222,7 +269,7 @@ class Generator:
                 refuse_held_out_weights(name, sha)
         self.live = [Live(open_battle()) for _ in range(config.battles)]
         first = self.live[0].battle
-        self._check_rules(first)
+        check_rules(first, config.data_version)
         self.layout = Layout(first.metadata)
         self.kept_layout = layout_metadata(first.metadata)
         enums = (first.metadata.get("fields") or {}).get("enums") or {}
@@ -250,22 +297,6 @@ class Generator:
         self._writer = ThreadPoolExecutor(1)
         self._writing: deque[tuple[ScheduledGame, int, Future]] = deque()
         self._started = self._told = time.monotonic()
-
-    def _check_rules(self, battle) -> None:
-        config = battle.metadata["config"]
-        found = {
-            "decision interval": config["decision_ticks"],
-            "play delay": battle.metadata["schema"]["play_delay_ticks"],
-            "card level": config["level"],
-            "tower level": config["tower_level"],
-            "mask rule": battle.metadata["mask_version"],
-            "data version": battle.metadata["vocabulary"]["data_version"],
-        }
-        wanted = (DECISION_TICKS, PLAY_DELAY_TICKS, LEVEL, LEVEL, MASK_VERSION,
-                  self.config.data_version)  # fmt: skip
-        for (name, value), want in zip(found.items(), wanted, strict=True):
-            if value != want:
-                raise RuntimeError(f"{name} is {value}, it must be {want}")
 
     # -- the run's folder ----------------------------------------------------------------------
 
@@ -597,8 +628,6 @@ def count_plays(seat: SeatGame, layout: Layout) -> dict[str, Any]:
     hand = seat.observations[cards][:, list(la.header["hand_card"])]
     names = [la.vocabulary[i] for i in hand[np.arange(len(slot)), slot]]
     elixir = seat.observations[:, la.one("elixir")] / la.scales["elixir_scale"]
-    bar = np.maximum(seat.observations[:, la.one("full_bar_ms")], 1)
-    lost = np.where(elixir >= la.max_elixir, la.max_elixir * DECISION_TICKS * TICK_MS / bar, 0)
     return {
         "decisions": len(actions),
         "waits": int((actions == 0).sum()),
@@ -607,7 +636,7 @@ def count_plays(seat: SeatGame, layout: Layout) -> dict[str, Any]:
         "abilities": int((actions >= la.first_ability).sum()),
         "mean_elixir": round(float(elixir.mean()), 2),
         "full_elixir": round(float((elixir >= FULL_ELIXIR * la.max_elixir).mean()), 3),
-        "wasted_elixir": round(float(lost.sum()), 1),
+        "wasted_elixir": round(float(wasted_elixir(seat.observations, la).sum()), 1),
     }
 
 
@@ -615,8 +644,6 @@ def generate(
     config: Config, say: Callable[[str], None] = print, kind: type[Generator] = Generator
 ) -> tuple[int, str | None]:
     """Plays a config's games in crforge. How many were written, and why it stopped early."""
-    from .battles import open_battles
-
     os.nice(config.limits.nice)
     config.output.mkdir(parents=True, exist_ok=True)
     pace = Pace(config.output, config.limits)
@@ -624,15 +651,7 @@ def generate(
     teachers = {entry.name: entry.make() for entry in config.teachers}
     fields = any(teacher.needs_fields for teacher in teachers.values())
 
-    def open_battle():
-        battle = open_battles(
-            1, fields=fields, decision_ticks=DECISION_TICKS, level=LEVEL, tower_level=LEVEL,
-            mask_version=MASK_VERSION,
-        )  # fmt: skip
-        battle.set_autoreset(False)
-        return battle
-
-    generator = kind(config, facts, teachers, open_battle, pace, say)
+    generator = kind(config, facts, teachers, lambda: open_battle(fields), pace, say)
     pace.catch_signals()  # after the JVM has started, which takes them for itself
     written = generator.run()
     return written, pace.reason

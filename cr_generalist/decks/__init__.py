@@ -1,4 +1,4 @@
-"""Decks: the 20 popular training decks, the test decks, and legal swaps of a few cards.
+"""Decks: the 20 popular training decks, the test decks, legal swaps of a few cards, random ones.
 
 Which cards a slot can hold and what they cost is read from crforge's tables, never written here.
 The lists name crforge's card rows. A form a data version does not have (the Archer Queen's
@@ -170,3 +170,32 @@ def swap(
             check(made, facts)
             return made
     raise ValueError(f"no legal swap of {count} cards found for deck {deck.id}")
+
+
+def random_deck(
+    cards: Sequence[str],
+    facts: Mapping[str, CardFacts],
+    tests: Sequence[Deck],
+    rng: np.random.Generator,
+) -> Deck:
+    """Eight different cards, any of ``cards`` about as likely, with the forms a player could give
+    them: two evolutions and one hero, as far as the cards have them, in front as in every deck. At
+    most one is a champion, which then takes the hero's place."""
+    while True:
+        drawn = [cards[i] for i in rng.choice(len(cards), SIZE, replace=False)]
+        champions = sum(facts[card].champion for card in drawn)
+        if champions > 1:
+            continue
+        slots = dict.fromkeys(drawn, 0)
+        if not champions:
+            for card in [c for c in drawn if facts[c].hero][:1]:
+                slots[card] = HERO
+        for card in [c for c in drawn if facts[c].evolution and not slots[c]][:2]:
+            slots[card] = EVOLUTION
+        order = {EVOLUTION: 0, HERO: 1, 0: 2}
+        drawn.sort(key=lambda card: order[slots[card]])
+        deck = Deck("random", "random", drawn[0], tuple(drawn),
+                    tuple(slots[card] for card in drawn))  # fmt: skip
+        if not too_close(deck, tests):
+            check(deck, facts)
+            return deck

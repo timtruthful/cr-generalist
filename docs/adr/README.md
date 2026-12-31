@@ -7,7 +7,7 @@ One file per decision: `NNNN-short-title.md`, numbered in order. A decision that
 | [0001](0001-goal-generalist.md) | One policy for any deck against any deck | Accepted |
 | [0002](0002-imitate-towerbench-bots.md) | Imitation data from TowerBench bots playing each other | Accepted |
 | [0003](0003-per-deck-rating-weights.md) | Weight imitation games by the bot's per-deck rating | Accepted; the rating behind the weight superseded by [0017](0017-ratings-corrected-by-our-games.md) |
-| [0004](0004-ppo-after-imitation.md) | PPO self-play after imitation | Accepted |
+| [0004](0004-ppo-after-imitation.md) | PPO self-play after imitation | Accepted; completed by [0018](0018-ppo-first-run.md) |
 | [0005](0005-towerbench-bots-usable.md) | Bots submitted to TowerBench may be used | Accepted |
 | [0006](0006-crforge-release-level-11-full-scope.md) | Newest crforge release, level 11, everything in scope | Accepted |
 | [0007](0007-record-the-whole-process.md) | Record how the model was made, not only what it is | Accepted |
@@ -21,3 +21,4 @@ One file per decision: `NNNN-short-title.md`, numbered in order. A decision that
 | [0015](0015-measuring-progress.md) | Measure against several opponents, with cr-rl held out | Accepted; held-out bot superseded by [0016](0016-first-version.md) |
 | [0016](0016-first-version.md) | First version: imitation only, on 86 cards, with Buttercup held out | Accepted; the rating behind the weights superseded by [0017](0017-ratings-corrected-by-our-games.md) |
 | [0017](0017-ratings-corrected-by-our-games.md) | Teacher weights use ratings corrected by our own games | Accepted |
+| [0018](0018-ppo-first-run.md) | PPO: imitation is a launch, then it learns from its own games | Accepted |

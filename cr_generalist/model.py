@@ -215,6 +215,22 @@ class MapReader(nn.Module):
 
 
 @dataclass
+class Taken:
+    """The log-probabilities of a batch of actions, whole and step by step."""
+
+    log_prob: Tensor
+    """(decisions,), of the whole action; -inf for a closed one"""
+    act: Tensor
+    """(decisions, 2), of waiting and acting"""
+    option: Tensor
+    """(decisions, options), of the cards and abilities given acting"""
+    where: Tensor
+    """the decisions that played a card"""
+    tiles: Tensor | None
+    """(those, tiles), for the card each played; None if none did"""
+
+
+@dataclass
 class Policy:
     """The chances of every action for a batch of decisions, in three steps."""
 
@@ -253,8 +269,8 @@ class Policy:
         open_tiles = plays[torch.arange(len(option), device=option.device), option]
         return masked_log_softmax(logits, open_tiles)
 
-    def log_prob(self, actions: Tensor) -> Tensor:
-        """The log-probability of crforge actions, one per decision; -inf for a closed one."""
+    def taken(self, actions: Tensor) -> Taken:
+        """How likely each step of some crforge actions was, one action per decision."""
         la = self.model.layout
         actions = actions.reshape(-1).long()
         act, option = self.step_log_probabilities()
@@ -265,11 +281,16 @@ class Policy:
         chosen = act.gather(1, acts.long()[:, None])[:, 0]
         chosen = chosen + torch.where(acts, option.gather(1, slot[:, None])[:, 0], 0.0)
         where = plays.nonzero()[:, 0]
+        tiles = None
         if len(where):  # most decisions wait: the tiles are worked out only where one is chosen
             tile = (actions[where] - 1) % la.tiles
-            tiles = self.tile_log_probabilities(slot[where], where).gather(1, tile[:, None])[:, 0]
-            chosen = chosen.index_add(0, where, tiles)
-        return chosen.view(self.shape)
+            tiles = self.tile_log_probabilities(slot[where], where)
+            chosen = chosen.index_add(0, where, tiles.gather(1, tile[:, None])[:, 0])
+        return Taken(chosen, act, option, where, tiles)
+
+    def log_prob(self, actions: Tensor) -> Tensor:
+        """The log-probability of crforge actions, one per decision; -inf for a closed one."""
+        return self.taken(actions).log_prob.view(self.shape)
 
     def choose(self, greedy: bool = False, generator=None) -> tuple[Tensor, Tensor]:
         """An action for each decision, and its log-probability. ``greedy`` takes the likeliest

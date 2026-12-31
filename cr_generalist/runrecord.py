@@ -3,7 +3,8 @@
 ``record.md`` states the setting at the start and then only grows: starts, stops, changes with
 their reasons, kept weights and final numbers, each with its time and step. Copy it to
 ``docs/runs/<run>.md``. The curves are in ``curves.csv``, the last check's numbers for each game in
-``final-games.csv``. None holds a path of the computer.
+``final-games.csv``, and what a PPO run plays of each card in ``cards.csv``. None holds a path of
+the computer.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ class RunRecord:
     def __init__(self, folder: Path, name: str):
         self.folder, self.name = folder, name
         self.file, self.curves = folder / "record.md", folder / "curves.csv"
+        self.cards = folder / "cards.csv"
         self.final_games = folder / "final-games.csv"
 
     def begin(self, *, setting: dict, data: dict, facts: dict[str, str], teachers: str) -> None:
@@ -69,18 +71,20 @@ class RunRecord:
         with self.file.open("a", encoding="utf-8") as file:
             file.write(f"\n{title}:\n\n```json\n{json.dumps(rounded, indent=2)}\n```\n\n")
 
-    def curve(self, row: dict) -> None:
+    def curve(self, row: dict, into: Path | None = None) -> None:
+        """Adds a row to the curves, or to another file like them."""
+        curves = into or self.curves
         head, old = [], []
-        if self.curves.exists():
-            with self.curves.open(encoding="utf-8", newline="") as file:
+        if curves.exists():
+            with curves.open(encoding="utf-8", newline="") as file:
                 reader = csv.DictReader(file)
                 head = list(reader.fieldnames or [])
                 if not row.keys() <= set(head):
                     old = list(reader)
         if not row.keys() <= set(head):  # a new file, or one from before a column was added
             head = [*row, *(name for name in head if name not in row)]
-            replace_text(self.curves, _table(head, old))
-        with self.curves.open("a", encoding="utf-8", newline="") as file:
+            replace_text(curves, _table(head, old))
+        with curves.open("a", encoding="utf-8", newline="") as file:
             csv.DictWriter(file, head).writerow(
                 {k: f"{v:.6g}" if isinstance(v, float) else v for k, v in row.items()}
             )
@@ -110,14 +114,15 @@ class RunRecord:
     def rewind(self, step: int) -> None:
         """Drops the curves' rows after a step: what a killed run wrote after its last checkpoint
         is about to be written again."""
-        if not self.curves.exists():
-            return
-        with self.curves.open(encoding="utf-8", newline="") as file:
-            head, *rows = file.read().splitlines()
-        at = head.split(",").index("step")
-        kept = [row for row in rows if row.count(",") == head.count(",")
-                and int(row.split(",")[at]) <= step]  # fmt: skip
-        replace_text(self.curves, "\n".join([head, *kept]) + "\n")
+        for curves in (self.curves, self.cards):
+            if not curves.exists():
+                continue
+            with curves.open(encoding="utf-8", newline="") as file:
+                head, *rows = file.read().splitlines()
+            at = head.split(",").index("step")
+            kept = [row for row in rows if row.count(",") == head.count(",")
+                    and int(row.split(",")[at]) <= step]  # fmt: skip
+            replace_text(curves, "\n".join([head, *kept]) + "\n")
 
 
 class StatusLine:

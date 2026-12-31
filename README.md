@@ -2,7 +2,7 @@
 
 One policy that plays any Clash Royale deck against any deck, in the [crforge](https://github.com/voonhous/crforge) simulator: imitation first, then reinforcement learning.
 
-The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network, left-right mirroring, the generator of teacher games and the training that imitates them; there are no trained weights yet.
+The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network, left-right mirroring, the generator of teacher games, the training that imitates them, and the PPO training that goes on from there with games of its own. The first imitation run is finished ([its record](docs/runs/2026-12-29-imitation.md)); no weights are published yet.
 
 Work is tracked in this repository's issues and pull requests.
 
@@ -113,6 +113,26 @@ python scripts/play_check.py --weights runs/first/weights-0002500.pt --games 200
 - **`record.md` and `curves.csv` are the run's record** for `docs/runs` ([0007](docs/adr/0007-record-the-whole-process.md)). Changing the setting during a run needs `--change "why"`, which goes in there.
 
 Most decisions are waits, so each step of a move is reported apart. Read `act_learned` first: 0 is a network that only knows how often the teacher acts, 1 is a perfect copy, and one that always waits is below 0. To compare networks, `loss` is all three steps together for each decision where acting is possible, and `final-games.csv` has it for each game of the last check. Where a teacher's probabilities are saved, a perfect copy's loss is not 0 but the teacher's own uncertainty, the `floor` columns.
+
+### Learning from its own games
+
+`scripts/ppo.py` goes on from imitation weights with PPO ([0018](docs/adr/0018-ppo-first-run.md)). It plays against itself, its best and older versions and other bots, and learns while it plays. [configs/ppo.toml](configs/ppo.toml) holds every number of the design. The bots are listed in a second config like the generator's, kept outside this repository; the held-out one is refused.
+
+```sh
+python scripts/ppo.py configs/ppo.toml --run runs/ppo --bots bots.toml --start-from runs/first/weights-0023053.pt
+```
+
+- **Run it in a sandbox without network**, like the generator: bots are other people's programs. They run on the CPU in processes of their own and answer while the GPU works. A bot that fails costs only its game; the run counts and names such games.
+- **It starts from imitation, but is not held to it.** First only the value learns, then a tie to the imitation network falls to exactly 0. From there on it learns from its own games alone.
+- **It can be stopped at any time.** The same command goes on. In the run's folder, `touch stop` (or Ctrl-C) ends it once the update it is in is done, about a minute at most, and `touch pause` makes it idle within seconds until the file is removed. The games in play are lost. A kill also loses what came after the last checkpoint, at most half an hour.
+- **`status.txt`** says where it stands: speed, the score against each bot and version with the games counted, how far an update moves the policy, entropy, what the value foresees, cards and wasted elixir a game, and the cards it plays less than at the start. `curves.csv` and `cards.csv` keep these over time.
+- **`record.md`** gets every promotion, return, plateau and change with its numbers. Changing the config during a run needs `--change "why"`, which goes in there.
+- **Promoted versions are kept for good** in `versions/`, and `scripts/win_rate.py` can play them. Of the checkpoints it keeps the newest few, then one a day, one a week and one every four weeks. To go back, stop it, copy one over `state.pt` and give the same command.
+- **It asks for a person** in two files: `decision-needed.txt` when it has stopped getting better, where it goes on all the same, and `alarm.txt` when it went wrong twice and stopped.
+- **It can move to another computer.** Change `battles`, `rollout`, `minibatch`, `lanes` and `bot_processes` to fit it, say so with `--change`, and it goes on from its checkpoint.
+- **It keeps out of the way**, by the same heat limits as the imitation training.
+
+The scores in its status come from training games, with changed decks and a changing network. For a real comparison use the next script.
 
 ### Win rates against other bots
 

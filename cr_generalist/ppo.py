@@ -8,19 +8,20 @@ learner gives every action exactly the chance the player gave it.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 
-from .model import Model, Output, State
+from .layout import Layout
+from .model import Model, Output, State, Taken
 from .ppoconfig import Learning
 from .selfplay import Rollout, returns
 
 SUMS = (
-    "decisions", "can", "acts", "plays", "policy", "value", "kl", "clipped",
+    "decisions", "can", "choices", "plays", "policy", "value", "kl", "clipped",
     "entropy_act", "entropy_card", "entropy_tile", "read", "away",
 )  # fmt: skip
 
@@ -40,6 +41,7 @@ class Batch:
     target: Tensor
     ours: Tensor
     read: Tensor
+    lean: Tensor
 
 
 @dataclass
@@ -58,15 +60,20 @@ class Told:
 
 def make_batch(
     roll: Rollout, sequences: list[tuple[int, int]], length: int, advantage: np.ndarray,
-    target: np.ndarray, actions: int, device,
+    target: np.ndarray, layout: Layout, device,
 ) -> Batch:  # fmt: skip
     """``sequences`` are (number of the stretch, row)."""
-    width = max(o.shape[1] for k, _ in sequences for o in _of(roll.observations, k, length))
-    obs = np.zeros((2, len(sequences), length, width), np.int32)
-    for i, (k, row) in enumerate(sequences):
-        for t, step in enumerate(_of(roll.observations, k, length)):
-            obs[0, i, t, : step.shape[1]] = step[row]
-            obs[1, i, t, : step.shape[1]] = step[row ^ 1]
+    header, actions = layout.header_ints, layout.actions
+    seen = [[(step.row(row), step.row(row ^ 1)) for step in _of(roll.observations, k, length)]
+            for k, row in sequences]  # fmt: skip
+    most = max(len(own) for stretch in seen for own, _ in stretch)
+    most = max(most, header + layout.entity_ints)  # an empty board still has a place for a unit
+    obs = np.zeros((len(sequences), length, most), np.int32)
+    enemy = np.zeros((len(sequences), length, header), np.int32)
+    for i, stretch in enumerate(seen):
+        for t, (own, other) in enumerate(stretch):
+            obs[i, t, : len(own)] = own
+            enemy[i, t] = other[:header]
 
     def cut(array: np.ndarray) -> np.ndarray:
         return np.stack([_of(array, k, length)[:, row] for k, row in sequences])
@@ -80,9 +87,10 @@ def make_batch(
         for part in (0, 1)
     )
     return Batch(
-        tensor(obs[0]), tensor(obs[1]), tensor(masks), tensor(cut(roll.start)), state,
+        tensor(obs), tensor(enemy), tensor(masks), tensor(cut(roll.start)), state,
         tensor(cut(roll.action)), tensor(cut(roll.log_prob)), tensor(cut(advantage)),
         tensor(cut(target)), tensor(cut(roll.ours)), tensor(cut(roll.read)),
+        tensor(cut(roll.lean)),
     )  # fmt: skip
 
 
@@ -130,9 +138,27 @@ def ask_reference(
     return told, out.state
 
 
+def freedom(taken: Taken, ours: Tensor) -> tuple[dict[str, Tensor], tuple[Tensor, ...]]:
+    """The entropy of each step summed over the decisions with a choice in it, and how many these
+    are. The card's counts by the chance of acting, the tile's where a card was played. The lean
+    of a game is left out: this is about the network, not about its games."""
+    can = ours & taken.plain[:, 1].isfinite()
+    choices = taken.plain[:, 1].exp().detach() * (can & (taken.option.isfinite().sum(-1) > 1))
+    tile, plays = choices.new_zeros(()), choices.new_zeros(())
+    if len(taken.where):
+        some = ours[taken.where] & (taken.tiles.isfinite().sum(-1) > 1)
+        tile, plays = (some * entropy(taken.tiles)).sum(), some.sum()
+    free = {
+        "act": (can * entropy(taken.plain)).sum(),
+        "card": (choices * entropy(taken.option)).sum(),
+        "tile": tile,
+    }
+    return free, (can.sum(), choices.sum(), plays)
+
+
 def ppo_loss(
     out: Output, batch: Batch, c: Learning, told: Told | None, *, decisions: float,
-    tie: float = 0.0, read: float = 1.0, entropy_scale: float = 1.0,
+    bonus: Mapping[str, float], tie: float = 0.0, read: float = 1.0,
 ) -> tuple[Tensor, Tensor, Tensor]:  # fmt: skip
     """The loss of a part of a minibatch of so many ``decisions``, of which the reference read
     ``read`` where acting was possible; the sums :func:`numbers` reads; and the furthest any
@@ -146,21 +172,14 @@ def ppo_loss(
     policy_loss = -torch.minimum(ratio * gain, clipped * gain).sum()
     value_loss = (ours * (out.value.flatten() - batch.target.flatten()).square()).sum()
 
-    # The card's entropy counts by the chance of acting, the tile's where a card was played.
-    p_act = taken.act[:, 1].exp().detach() * can
-    act_entropy = (can * entropy(taken.act)).sum()
-    card_entropy = (p_act * entropy(taken.option)).sum()
-    tile_entropy, plays = act_entropy.new_zeros(()), ours[taken.where]
-    if len(taken.where):
-        tile_entropy = (plays * entropy(taken.tiles)).sum()
-    loss = policy_loss + c.value * value_loss - c.entropy_act * act_entropy
-    explore = c.entropy_card * card_entropy + c.entropy_tile * tile_entropy
-    loss = (loss - entropy_scale * explore) / decisions
+    free, counts = freedom(taken, ours)
+    loss = policy_loss + c.value * value_loss - sum(bonus[k] * free[k] for k in free)
+    loss = loss / decisions
 
     kept, held = loss.new_zeros(()), loss.new_zeros(())
     if told is not None:
         reads = batch.read.flatten() & can
-        kl = divergence(told.act.flatten(0, 1), taken.act)
+        kl = divergence(told.act.flatten(0, 1), taken.plain)
         kl = kl + told.act.flatten(0, 1)[:, 1].exp() * divergence(
             told.option.flatten(0, 1), taken.option
         )
@@ -178,8 +197,7 @@ def ppo_loss(
 
     kl = (ours * (ratio - 1 - apart)).sum()
     outside = (ours & ((ratio - 1).abs() > c.clip)).sum()
-    sums = [ours.sum(), can.sum(), p_act.sum(), plays.sum(), policy_loss, value_loss, kl, outside,
-            act_entropy, card_entropy, tile_entropy, kept, held]  # fmt: skip
+    sums = [ours.sum(), *counts, policy_loss, value_loss, kl, outside, *free.values(), kept, held]
     sums = torch.stack([torch.as_tensor(s, device=loss.device).detach().double() for s in sums])
     return loss, sums, apart.detach().abs().max()
 
@@ -188,8 +206,7 @@ def numbers(sums: Tensor) -> dict[str, float]:
     """- ``kl_player``: to the policy that played, mean of a decision
     - ``kl_imitation``: from the imitation, mean of a decision where acting is possible
     - ``clip_share``: decisions whose ratio left the clip range
-    - ``entropy_*``: of acting or waiting where acting is possible; of the card, by the chance of
-      acting; of the tile, for the cards played"""
+    - ``entropy_*``: of each step, a decision with a choice in it, as :func:`freedom` counts"""
     s = dict(zip(SUMS, sums.tolist(), strict=True))
 
     def over(part: str, whole: str) -> float:
@@ -202,7 +219,7 @@ def numbers(sums: Tensor) -> dict[str, float]:
         "kl_imitation": over("away", "read"),
         "clip_share": over("clipped", "decisions"),
         "entropy_act": over("entropy_act", "can"),
-        "entropy_card": over("entropy_card", "acts"),
+        "entropy_card": over("entropy_card", "choices"),
         "entropy_tile": over("entropy_tile", "plays"),
     }
 
@@ -284,7 +301,7 @@ class Learner:
                 wait()
                 part = [(k, row) for row in rows[first : first + 2 * self.config.lanes]]
                 batch = make_batch(roll, part, length, nothing, nothing,
-                                   self.model.layout.actions, self.device)  # fmt: skip
+                                   self.model.layout, self.device)  # fmt: skip
                 at = [row for _, row in part]
                 said, after = ask_reference(
                     reference, batch, tuple(p[:, at] for p in state), self.generator
@@ -315,11 +332,13 @@ class Learner:
 
     def update(
         self, roll: Rollout, *, tower: float, discount: float, gae: float, rate: float,
-        length: int, tie: float = 0.0, entropy_scale: float = 1.0, reference: Model | None = None,
+        length: int, bonus: Mapping[str, float], tie: float = 0.0, reference: Model | None = None,
         reference_state: State | None = None, warm_up: bool = False,
         wait: Callable[[], object] = lambda: None,
     ) -> Update:  # fmt: skip
-        """One pass over a rollout. Without a finite loss it stops, before that step is taken."""
+        """One pass over a rollout. Without a finite loss it stops, before that step is taken. If
+        ``wait`` says False, it stops after the minibatch it is in."""
+        go_on = True
         c = self.config
         advantage, target = returns(roll.rewards(tower), roll.value, roll.done, roll.cut,
                                     roll.last_value, discount, gae)  # fmt: skip
@@ -344,18 +363,18 @@ class Learner:
             sums = torch.zeros_like(whole)
             self.optimizer.zero_grad(set_to_none=True)
             for first in range(0, len(minibatch), lanes):
-                wait()
+                go_on = wait() is not False and go_on
                 part = minibatch[first : first + lanes]
                 batch = make_batch(roll, part, length, advantage, target,
-                                   self.model.layout.actions, self.device)  # fmt: skip
+                                   self.model.layout, self.device)  # fmt: skip
                 loss, some, furthest = self._loss(
                     batch,
                     self._told(said, part, length),
                     warm_up,
                     decisions=decisions,
+                    bonus=bonus,
                     tie=tie,
                     read=read,
-                    entropy_scale=entropy_scale,
                 )
                 loss.backward()
                 sums += some
@@ -377,18 +396,27 @@ class Learner:
             self.optimizer.step()
             update.steps += 1
             update.norm += norm
+            if not go_on:
+                break
         self.optimizer.zero_grad(set_to_none=True)
         self.model.eval()
         update.norm /= max(update.steps, 1)
         return update
 
     def _loss(self, batch: Batch, told, warm_up: bool, *, decisions: float, **more):
-        out = self.model.sequence(batch.obs, batch.mask, batch.state, batch.start, batch.enemy)
+        out = self.model.sequence(
+            batch.obs, batch.mask, batch.state, batch.start, batch.enemy, batch.lean
+        )
         if not warm_up:
             return ppo_loss(out, batch, self.config, told, decisions=decisions, **more)
         ours = batch.ours
         error = (ours * (out.value - batch.target).square()).sum()
+        with torch.no_grad():  # how freely it moves before it learns
+            free, counts = freedom(out.policy.taken(batch.action), ours.flatten())
         sums = torch.zeros(len(SUMS), dtype=torch.float64, device=self.device)
-        sums[SUMS.index("decisions")] = ours.sum()
-        sums[SUMS.index("value")] = error.detach().double()
+        said = {"decisions": ours.sum(), "value": error.detach()}
+        said |= dict(zip(("can", "choices", "plays"), counts, strict=True))
+        said |= {f"entropy_{step}": amount for step, amount in free.items()}
+        for name, amount in said.items():
+            sums[SUMS.index(name)] = amount.double()
         return error / decisions, sums, error.new_zeros(())

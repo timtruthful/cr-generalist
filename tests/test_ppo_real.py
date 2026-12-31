@@ -14,7 +14,7 @@ from cr_generalist.layout import Layout
 from cr_generalist.league import League
 from cr_generalist.model import Model
 from cr_generalist.ppo import make_batch
-from cr_generalist.ppoconfig import Opponents, Play, PPOConfig
+from cr_generalist.ppoconfig import Explore, Opponents, Play, PPOConfig
 from cr_generalist.selfplay import Decks, SelfPlay
 from cr_generalist.tables import Tables
 
@@ -26,6 +26,7 @@ def test_whole_games_are_learned_from_as_they_were_played(open_real, tables_fold
     config = PPOConfig(
         play=Play(battles=3, rollout=192, length=64, swapped=0.3, random=0.4, step_threads=2),
         opponents=Opponents(itself=0.7, best=0.3, older=0.0, bots=0.0),
+        explore=Explore(lean=0.7, lean_share=0.5),
     )
     layout = Layout(json.loads(json.dumps(open_real(1).metadata)))
     torch.manual_seed(0)
@@ -57,9 +58,10 @@ def test_whole_games_are_learned_from_as_they_were_played(open_real, tables_fold
         parts = [(k, row) for k in range(3) for row in range(6)] if number % 2 == 0 else []
         for i in range(0, len(parts), 6):
             batch = make_batch(roll, parts[i : i + 6], 64, roll.value, roll.value,
-                               layout.actions, "cpu")  # fmt: skip
+                               layout, "cpu")  # fmt: skip
             with torch.no_grad():
-                out = model.sequence(batch.obs, batch.mask, batch.state, batch.start, batch.enemy)
+                out = model.sequence(batch.obs, batch.mask, batch.state, batch.start, batch.enemy,
+                                     batch.lean)  # fmt: skip
                 apart = (out.policy.log_prob(batch.action) - batch.log_prob)[batch.ours]
                 error = (out.value - batch.target)[batch.ours]
             furthest = max(furthest, float(apart.abs().max()), float(error.abs().max()))

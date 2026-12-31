@@ -109,14 +109,16 @@ def test_going_back_and_the_alarm():
 def test_plateaus():
     made = league(plateau=50, plateau_cuts=2)
     made.rate = 3e-4
-    assert made.plateau(49) is None and made.entropy == 1
-    assert made.plateau(50).kind == "plateau" and made.rate == 1.5e-4 and made.entropy == 0.5
+    bonus = dict(made.bonus)
+    assert made.plateau(49) is None
+    assert made.plateau(50).kind == "plateau" and made.rate == 1.5e-4
     assert made.plateau(51) is None and made.plateau(100).kind == "plateau"
-    assert made.rate == 0.75e-4 and made.entropy == 0.25
+    assert made.rate == 0.75e-4
     assert made.plateau(150).kind == "waiting", "a person decides, and it goes on"
-    assert made.rate == 0.75e-4 and made.entropy == 0.25 and made.plateau(151) is None
+    assert made.rate == 0.75e-4 and made.plateau(151) is None
     made.promoted("v1.pt", 160)
     assert made.plateau(209) is None and made.plateau(210).kind == "waiting"
+    assert made.bonus == bonus, "nothing but a person lowers exploration"
 
 
 def test_the_rate_is_steered():
@@ -137,12 +139,46 @@ def test_the_rate_is_steered():
     assert made.rate == 1.5e-4
 
 
+def test_exploration_has_a_floor():
+    made, usual = league(), {"act": 0.002, "card": 0.02, "tile": 0.004}
+    made.levels = {"act": 0.13, "card": 0.70, "tile": 2.3}
+    for card in (0.70, 0.36, 0.9):  # it may become surer, or freer, as it learns
+        made.explore({"act": 0.066, "card": card, "tile": 1.16})
+        assert made.bonus == usual
+    made.explore({"act": 0.13, "card": 0.34, "tile": math.nan})
+    assert made.bonus == pytest.approx(usual | {"card": 0.024})
+    for _ in range(20):
+        made.explore({"act": 0.13, "card": 0.34, "tile": 2.3})
+    assert made.bonus["card"] == 0.08 and "at its limit" in made.held("card")
+    made.explore({"act": 0.13, "card": 0.36, "tile": 2.3})
+    assert made.bonus["card"] == pytest.approx(0.08 / 1.2)
+    assert made.held("card") == " on its floor" and made.held("act") == ""
+    for _ in range(20):
+        made.explore({"act": 0.13, "card": 0.36, "tile": 2.3})
+    assert made.bonus == usual, "above the floor it is the ordinary one again, never less"
+
+    # Whatever pulls the entropy down: a made-up network that sharpens under the ordinary bonus.
+    made, card, seen = league(), 0.70, []
+    made.levels = {"act": 0.13, "card": 0.70, "tile": 2.3}
+    for _ in range(300):
+        card += made.bonus["card"] - 0.03
+        made.explore({"act": 0.13, "card": card, "tile": 2.3})
+        seen.append(card)
+    assert min(seen) > 0.25 and 0.25 < seen[-1] < 0.5
+
+    chosen = League(PPOConfig(explore=replace(made.config.explore, card_floor=0.6)), BOTS)
+    chosen.explore({"act": 0.1, "card": 0.7, "tile": 2.0})
+    assert chosen.floor("card") == 0.6 and chosen.floor("act") == 0.05
+
+
 def test_state_goes_through_json():
     made, rng = league(), np.random.default_rng(1)
     feed(made, 0.6, 450)
     feed(made, 0.3, 50, "bots", "even")
     made.settle("v0b.pt", 7)
     made.after_update(0.2)
+    made.explore({"act": 0.1, "card": 0.7, "tile": 2.0})
+    made.bonus["card"] = 0.05
     made.promoted("v1.pt", 900)
     feed(made, 0.4, 30, "older", 0)
     for _ in range(10):
@@ -150,7 +186,8 @@ def test_state_goes_through_json():
     state = json.loads(json.dumps(made.state()))
     again = League(made.config, ("even", "new"))  # a bot dropped, another added
     again.load(state)
-    for name in ("versions", "tower", "rate", "cut", "mark", "against_best", "against_older",
+    for name in ("versions", "tower", "rate", "cut", "bonus", "levels", "mark",
+                 "against_best", "against_older",
                  "games_against", "started"):  # fmt: skip
         assert getattr(again, name) == getattr(made, name), name
     assert len(again.against_bots["even"]) == 50 and not again.against_bots["new"]

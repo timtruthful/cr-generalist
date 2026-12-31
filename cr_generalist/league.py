@@ -1,5 +1,5 @@
 """Who we play against, and the rules by which a PPO run goes on: when a version is promoted, when
-the run goes back to one, and how the learning rate is steered (docs/adr/0018).
+the run goes back to one, and how the learning rate and exploration are steered (docs/adr/0018).
 
 Nothing here touches the network. All of it reads only the results of the training games, and its
 state is plain data that goes into the checkpoint.
@@ -17,6 +17,7 @@ import numpy as np
 from .ppoconfig import PPOConfig
 
 KINDS = ("itself", "best", "older", "bots")
+STEPS = ("act", "card", "tile")
 
 
 def bounds(score: float, games: float, z: float) -> tuple[float, float]:
@@ -56,6 +57,10 @@ class League:
         self.rate = config.learning.rate
         self.cut = 1.0
         """what the upper limit of the learning rate is multiplied by"""
+        self.bonus = {step: getattr(config.explore, step) for step in STEPS}
+        """for the entropy of each step of a move"""
+        self.levels: dict[str, float] | None = None
+        """the entropies in the warm-up, which the floors are a share of"""
         self.against_best: deque[float] = deque(maxlen=rules.newest_games)
         """scores against the best since the last promotion or return"""
         self.against_older: dict[int, deque[float]] = {}
@@ -74,8 +79,8 @@ class League:
 
     def state(self) -> dict[str, Any]:
         plain = {name: getattr(self, name) for name in (
-            "versions", "tower", "rate", "cut", "games_against", "mark", "plateau_cuts", "returns",
-            "started")}  # fmt: skip
+            "versions", "tower", "rate", "cut", "bonus", "levels", "games_against", "mark",
+            "plateau_cuts", "returns", "started")}  # fmt: skip
         return plain | {
             "against_best": list(self.against_best),
             "against_older": {str(k): list(v) for k, v in self.against_older.items()},
@@ -223,10 +228,32 @@ class League:
         most = c.rate_most * self.cut
         self.rate = min(max(self.rate * by, c.rate_least), max(most, c.rate_least))
 
-    @property
-    def entropy(self) -> float:
-        """What the entropy bonuses of card and tile are multiplied by."""
-        return self.config.rules.plateau_cut**self.plateau_cuts
+    def floor(self, step: str) -> float:
+        """The entropy this step of a move should not fall below."""
+        c = self.config.explore
+        return getattr(c, f"{step}_floor") or c.floor * self.levels[step]
+
+    def explore(self, entropies: dict[str, float]) -> None:
+        """Raises a bonus while its step's entropy in the last update was below the floor, and
+        brings it back to the ordinary one above. Without a warm-up the first update gives the
+        levels."""
+        if self.levels is None:
+            self.levels = dict(entropies)
+        c = self.config.explore
+        for step, now in entropies.items():
+            if math.isfinite(now):
+                bonus = self.bonus[step]
+                if now < self.floor(step):
+                    self.bonus[step] = min(bonus * c.step, getattr(c, f"{step}_most"))
+                else:
+                    self.bonus[step] = max(bonus / c.step, getattr(c, step))
+
+    def held(self, step: str) -> str:
+        """Whether this step's bonus is raised, for the status."""
+        c, bonus = self.config.explore, self.bonus[step]
+        if bonus >= getattr(c, f"{step}_most"):
+            return " ON ITS FLOOR, the bonus at its limit"
+        return " on its floor" if bonus > getattr(c, step) else ""
 
     def plateau(self, decisions: int) -> Event | None:
         """What a long time without a promotion leads to."""
@@ -238,12 +265,11 @@ class League:
         if (n := len(self.against_best)) > 0:
             text += f", {mean(self.against_best):.1%} against the best in the last {n} games"
         if self.plateau_cuts >= r.plateau_cuts:
-            return Event("waiting", f"**a decision is needed**: {text}, and the rate's limit and "
-                         f"the entropy bonuses have been cut {self.plateau_cuts} times for that "
-                         "already. The run goes on as it is")  # fmt: skip
+            return Event("waiting", f"**a decision is needed**: {text}, and the rate's limit has "
+                         f"been cut {self.plateau_cuts} times for that already. The run goes on "
+                         "as it is")  # fmt: skip
         self.plateau_cuts += 1
         self.cut *= r.plateau_cut
         self._move_rate(1.0)
         return Event("plateau", f"**plateau**: {text}. The rate's upper limit is now "
-                     f"{self.config.learning.rate_most * self.cut:.3g}, the entropy bonuses of "
-                     f"card and tile times {self.entropy:g}")  # fmt: skip
+                     f"{self.config.learning.rate_most * self.cut:.3g}")  # fmt: skip

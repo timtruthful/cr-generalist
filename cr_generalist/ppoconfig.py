@@ -15,8 +15,8 @@ from .pace import Limits
 class Play:
     battles: int = 64
     """played side by side"""
-    rollout: int = 128
-    """decisions of each battle between two updates"""
+    rollout: int = 512
+    """decisions of each battle between two updates: a round of about 65 finished games"""
     length: int = 64
     """decisions in a sequence, which starts from the memory the player had there"""
     mirror: float = 0.5
@@ -87,10 +87,7 @@ class Learning:
     clip: float = 0.2
     value: float = 0.25
     """the weight of the value's squared error"""
-    entropy_act: float = 0.002
-    entropy_card: float = 0.02
-    entropy_tile: float = 0.004
-    minibatch: int = 3000
+    minibatch: int = 6000
     """decisions to one step of the optimizer, about"""
     lanes: int = 3
     """sequences in one forward and backward pass"""
@@ -99,6 +96,38 @@ class Learning:
     """decisions at the start from which only the value learns"""
     warmup_rate: float = 3e-4
     """the rate meanwhile: only the value's own few layers are trained then"""
+
+
+@dataclass(frozen=True)
+class Explore:
+    """A small bonus for the entropy of each step of a move. It only rises while that entropy is
+    below a floor: the network may become as sure as it likes above it. Nothing lowers a floor or
+    an ordinary bonus but a person."""
+
+    act: float = 0.002
+    """the ordinary bonus, for acting or waiting where acting is possible"""
+    card: float = 0.02
+    """for the card or ability, by the chance of acting"""
+    tile: float = 0.004
+    """for the tile of a card played"""
+    act_most: float = 0.006
+    """the most it rises to"""
+    card_most: float = 0.08
+    tile_most: float = 0.016
+    floor: float = 0.5
+    """of the level each step had in the warm-up, over decisions with a choice in it"""
+    act_floor: float = 0.0
+    """an entropy to take instead, if above 0"""
+    card_floor: float = 0.0
+    tile_floor: float = 0.0
+    step: float = 1.2
+    """what a bonus is multiplied by after an update below the floor, and divided by above it until
+    it is the ordinary one again"""
+    lean_share: float = 0.25
+    """of the seats in games against itself, those that lean towards acting or waiting for a whole
+    game, so that it sees what saving up or pressing on leads to"""
+    lean: float = 0.0
+    """by how much, up or down: 0.7 doubles or halves the odds of acting at each decision"""
 
 
 @dataclass(frozen=True)
@@ -114,7 +143,7 @@ class Launch:
     """of our seats' games, those the imitation reads too"""
     measure_every: int = 5_000_000
     """decisions from one measurement to the next, once the strength is 0; 0 for never"""
-    measure_updates: int = 20
+    measure_updates: int = 6
     """updates a measurement lasts: it can only follow games from their start"""
 
 
@@ -128,8 +157,7 @@ class Rules:
     """one-sided 99.9%: at 99%, looked at after every update, a version that is no better would be
     promoted in 14% to 20% of the stretches of 30 million decisions; so it is 2% to 4%"""
     plateau: int = 50_000_000
-    """decisions without a promotion after which the rate's upper limit and the entropy bonuses of
-    card and tile are cut"""
+    """decisions without a promotion after which the rate's upper limit is cut"""
     plateau_cut: float = 0.5
     plateau_cuts: int = 2
     """after so many it only says so, and a person decides"""
@@ -145,12 +173,13 @@ class Rules:
 @dataclass(frozen=True)
 class Keeping:
     save_minutes: float = 30.0
-    report_updates: int = 10
+    report_updates: int = 3
     """updates to a row of the curves"""
 
 
 SECTIONS = {
-    "play": Play, "opponents": Opponents, "reward": Reward, "learning": Learning, "launch": Launch,
+    "play": Play, "opponents": Opponents, "reward": Reward, "learning": Learning,
+    "explore": Explore, "launch": Launch,
     "rules": Rules, "keeping": Keeping, "limits": Limits,
 }  # fmt: skip
 
@@ -162,6 +191,7 @@ class PPOConfig:
     opponents: Opponents = field(default_factory=Opponents)
     reward: Reward = field(default_factory=Reward)
     learning: Learning = field(default_factory=Learning)
+    explore: Explore = field(default_factory=Explore)
     launch: Launch = field(default_factory=Launch)
     rules: Rules = field(default_factory=Rules)
     keeping: Keeping = field(default_factory=Keeping)

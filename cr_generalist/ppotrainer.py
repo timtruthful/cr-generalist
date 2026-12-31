@@ -25,7 +25,7 @@ from .cardtable import CardTable
 from .decks import CardFacts, training_decks
 from .generate import check_rules
 from .layout import Layout
-from .league import Event, League, mean
+from .league import STEPS, Event, League, mean
 from .model import Model
 from .pace import Pace
 from .ppo import SUMS, Learner, numbers
@@ -104,10 +104,12 @@ class PPOTrainer:
         self.coolings, self.paused_seconds = 0, 0.0
         self.cards_then: Counter = Counter()
         """the cards played before anything but the value had learned"""
-        self.cards_lately: deque[Counter] = deque(maxlen=10)
+        self.cards_lately: deque[Counter] = deque(maxlen=5)
         self.measured, self.measuring = 0, 0
         """the decisions at the last measurement of the way from imitation, and the updates that
         are left of the present one"""
+        self.free = torch.zeros(len(SUMS), dtype=torch.float64)
+        """the sums of the warm-up, which say how freely it moves before it learns"""
         self.apart: list | None = None
         """how far it was from imitation when last measured, and at which decision"""
         if saved is None:
@@ -117,7 +119,7 @@ class PPOTrainer:
             self.updates, self.seen = saved["updates"], saved["seen"]
             self.cards_then = Counter(saved["cards_then"])
             self.cards_lately.extend(Counter(c) for c in saved["cards_lately"])
-            self.measured, self.apart = saved["measured"], saved["apart"]
+            self.measured, self.apart, self.free = saved["measured"], saved["apart"], saved["free"]
             self.model = self._load(self.folder / self.league.best["file"])
             self.model.load_state_dict(saved["model"])
         self.model.to(self.device).eval()
@@ -259,6 +261,9 @@ class PPOTrainer:
                 before, now = changed["reward.tower"]
                 self.league.tower *= now / before
                 self._log(f"tower bonus now {self.league.tower:.4g} a tower")
+            for step in STEPS:
+                if f"explore.{step}" in changed:
+                    self.league.bonus[step] = changed[f"explore.{step}"][1]
             if "learning.rate" in changed:
                 self.league.rate = changed["learning.rate"][1]
         elif change:
@@ -290,7 +295,7 @@ class PPOTrainer:
                 "league": self.league.state(), "updates": self.updates, "seen": self.seen,
                 "cards_then": dict(self.cards_then),
                 "cards_lately": [dict(c) for c in self.cards_lately],
-                "measured": self.measured, "apart": self.apart,
+                "measured": self.measured, "apart": self.apart, "free": self.free,
             },
             self.state_file,
         )  # fmt: skip
@@ -340,7 +345,7 @@ class PPOTrainer:
         update = self.learner.update(
             roll, tower=self.league.tower, discount=c.reward.discount, gae=c.reward.gae,
             rate=c.learning.warmup_rate if warm else self.league.rate, length=c.play.length,
-            tie=tie, entropy_scale=self.league.entropy, reference=self.reference,
+            bonus=self.league.bonus, tie=tie, reference=self.reference,
             reference_state=self.reference_state, warm_up=warm, wait=self._wait,
         )  # fmt: skip
         self.updates += 1
@@ -372,7 +377,9 @@ class PPOTrainer:
             if not update.finite:
                 self._stop_for_good(Event("alarm", "**stopped**: a loss was not finite while only "
                                           "the value learned"))  # fmt: skip
+            self.free += update.sums.cpu()
             if not self.warming_up:
+                self.league.levels = _entropies(self.free)
                 self.cards_then += self.play.cards
                 self.learner.warm_up(False)
                 self.learner.reset()
@@ -381,13 +388,16 @@ class PPOTrainer:
                                  for name, s in league.against_bots.items() if s)  # fmt: skip
                 self._log("the warm-up is over: now the whole network learns. The value foresees "
                           f"{self._foresees()} of the results. Score against the "
-                          f"bots: {bots or 'not met'}")  # fmt: skip
+                          f"bots: {bots or 'not met'}. The entropy of each step, and its floor: "
+                          + ", ".join(f"{k} {league.levels[k]:.3f}, {league.floor(k):.3f}"
+                                      for k in STEPS))  # fmt: skip
                 events.append(Event("begins", ""))
             return events
         if not update.finite:
             events.append(self._go_back("a loss or gradient was not finite"))
             return events
         league.after_update(update.kl)
+        league.explore(_entropies(update.sums))
         if league.lost_it():
             events.append(self._go_back(league.why_back()))
         elif league.ready():
@@ -480,7 +490,7 @@ class PPOTrainer:
             "step": self.updates, "seen": self.seen, "warming_up": int(self.warming_up),
             "speed": self.speed(), "degrees": self.pace.degrees or 0, "version":
             league.best["number"], "rate": league.rate, "tower": league.tower,
-            "tie": self.tie, "entropy_scale": league.entropy,
+            "tie": self.tie, **{f"bonus_{k}": v for k, v in league.bonus.items()},
             "score_best": mean(league.against_best), "games_best": len(league.against_best),
             **{f"score_{name}": s for name, s in self._bot_scores().items()}, **self.last,
         })  # fmt: skip
@@ -551,8 +561,13 @@ class PPOTrainer:
                 "clipped {clip_share}".format(**shown)
                 + f" | rate {league.rate:.3g} | tower bonus {league.tower:.3g}",
                 f"imitation: tied with strength {self.tie:.3g}, KL {apart}",
-                "entropy: act {entropy_act}, card {entropy_card}, tile {entropy_tile} | value "
-                "explains {value_explained} of the returns, foresees {value_foresees} of the "
+                "exploration (entropy, floor, bonus): "
+                + ", ".join(
+                    f"{k} {shown[f'entropy_{k}']} {league.floor(k) if league.levels else 0:.4f} "
+                    f"{league.bonus[k]:.2g}" + league.held(k)
+                    for k in STEPS
+                ),
+                "value explains {value_explained} of the returns, foresees {value_foresees} of the "
                 "results".format(**shown),
                 "a game: {cards_a_game} cards, {abilities_a_game} abilities, {wasted_a_game} "
                 "elixir wasted".format(**shown)
@@ -571,6 +586,11 @@ class PPOTrainer:
             what += ": " + self.waiting.read_text(encoding="utf-8").strip()
         replace_text(self.folder / "status.txt",
                      f"{datetime.now():%Y-%m-%d %H:%M:%S} | {what}\n{self.text()}\n")  # fmt: skip
+
+
+def _entropies(sums: torch.Tensor) -> dict[str, float]:
+    told = numbers(sums)
+    return {step: told[f"entropy_{step}"] for step in STEPS}
 
 
 def _resident_mb() -> float:

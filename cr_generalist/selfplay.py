@@ -117,13 +117,25 @@ class _Clock:
         self.last = now
 
 
+class Seen:
+    """What every row saw at one decision, each kept up to its own last entity: a third of the
+    memory a common width takes."""
+
+    def __init__(self, seen: np.ndarray, ends: np.ndarray):
+        self.at = np.concatenate([[0], np.cumsum(ends)])
+        self.flat = seen[np.arange(seen.shape[1]) < ends[:, None]]
+
+    def row(self, row: int) -> np.ndarray:
+        return self.flat[self.at[row] : self.at[row + 1]]
+
+
 @dataclass
 class Rollout:
     """A stretch of decisions of every battle. Lists have an entry per decision, arrays are
     ``(time, rows)``."""
 
-    observations: list[np.ndarray]
-    """each ``(rows, ints)``, cut after the fullest board, as the network that played saw them"""
+    observations: list[Seen]
+    """as the network that played saw them"""
     masks: np.ndarray
     """packed"""
     action: np.ndarray
@@ -133,6 +145,8 @@ class Rollout:
     start: np.ndarray
     read: np.ndarray
     """ours, in a game the reference reads too"""
+    lean: np.ndarray
+    """added to the logit of acting for this whole game"""
     lead: np.ndarray
     won: np.ndarray
     """1 for the last decision of a game won, -1 for one lost"""
@@ -150,7 +164,7 @@ class Rollout:
         return Rollout(
             [], np.zeros((time, rows, mask_bytes), np.uint8), zeros(np.int64),
             *(zeros(np.float32) for _ in range(2)), *(zeros(bool) for _ in range(3)),
-            *(zeros(np.float32) for _ in range(2)), *(zeros(bool) for _ in range(2)),
+            *(zeros(np.float32) for _ in range(3)), *(zeros(bool) for _ in range(2)),
         )  # fmt: skip
 
     def rewards(self, tower: float) -> np.ndarray:
@@ -169,6 +183,7 @@ class Seated:
     ours: tuple[bool, bool]
     mirrored: tuple[bool, bool]
     read: tuple[bool, bool]
+    lean: tuple[float, float]
     counts: bool
     decisions: int = 0
     lead: float = 0.0
@@ -252,7 +267,12 @@ class SelfPlay:
             mirrored[ours.index(False)] = False
         (one, other), battle = game.decks, self.battles[place]
         battle.reset([game.seed], one.cards, other.cards, one.slots, other.slots)
-        seated = Seated(game, kind, who, ours, tuple(mirrored), read, self.counting)
+        lean = (0.0, 0.0)
+        if kind == "itself":  # never where a score counts
+            e = self.config.explore
+            lean = tuple(float(e.lean * self.rng.choice((-1, 1)) * (self.rng.random()
+                         < e.lean_share)) for _ in ours)  # fmt: skip
+        seated = Seated(game, kind, who, ours, tuple(mirrored), read, lean, self.counting)
         seated.lead = float(self.towers.lead(battle.observations[0, 0]))
         self.seated[place] = seated
         self.start[2 * place : 2 * place + 2] = True
@@ -294,12 +314,14 @@ class SelfPlay:
             if t % length == 0:
                 roll.states.append(tuple(part.clone() for part in self.state))
             seen, masks, mirrored, raw = self._see()
-            roll.observations.append(seen)
+            count = raw[:, self.layout.one("entity_count")]
+            roll.observations.append(Seen(seen, la.header_ints + count * la.entity_ints))
             roll.masks[t] = np.packbits(masks != 0, axis=-1)
             roll.start[t] = self.start
             for s in (0, 1):
                 roll.ours[t, s::2] = [seated.ours[s] for seated in self.seated]
                 roll.read[t, s::2] = [seated.read[s] for seated in self.seated]
+                roll.lean[t, s::2] = [seated.lean[s] for seated in self.seated]
             clock("looking")
             if self.bots is not None:
                 self.bots.ask(self.battles)
@@ -341,16 +363,17 @@ class SelfPlay:
             masks[mirrored] = self.mirror.masks(masks[mirrored], raw[mirrored])
         return seen, masks, mirrored, raw
 
-    def _run(self, model: Model, rows: np.ndarray, seen, masks, across: bool, start=None):
+    def _run(self, model: Model, rows: np.ndarray, seen, masks, ours: bool, lean=None):
         """One decision of some rows by one network. The new memory is not yet kept."""
         at = torch.from_numpy(rows).to(self.device)
-        enemy = torch.from_numpy(seen[rows ^ 1]).to(self.device) if across else None
+        enemy = seen[rows ^ 1, : self.layout.header_ints]
         return at, model.step(
             torch.from_numpy(seen[rows]).to(self.device),
             torch.from_numpy(masks[rows]).to(self.device),
             tuple(part[:, at] for part in self.state),
-            torch.from_numpy((self.start if start is None else start)[rows]).to(self.device),
-            enemy,
+            torch.from_numpy(self.start[rows]).to(self.device),
+            torch.from_numpy(enemy).to(self.device) if ours else None,
+            None if lean is None else torch.from_numpy(lean[rows]).to(self.device),
         )
 
     def _decide(self, roll: Rollout, t: int, seen, masks, clock) -> None:
@@ -364,7 +387,8 @@ class SelfPlay:
         for who, rows in groups.items():
             rows = np.array(rows)
             model = self.model if who is None else self.versions[who]
-            at, out = self._run(model, rows, seen, masks, across=who is None)
+            at, out = self._run(model, rows, seen, masks, who is None,
+                                roll.lean[t] if who is None else None)  # fmt: skip
             for kept, new in zip(self.state, out.state, strict=True):
                 kept[:, at] = new
             action, log_prob = out.policy.choose()
@@ -388,7 +412,7 @@ class SelfPlay:
                 for s in (0, 1) if seated.ours[s]]  # fmt: skip
         if rows:
             seen, masks, _, _ = self._see()
-            _, out = self._run(self.model, np.array(rows), seen, masks, across=True)
+            _, out = self._run(self.model, np.array(rows), seen, masks, True)
             value[rows] = out.value.cpu().numpy()
         return value
 

@@ -4,7 +4,7 @@ seed = 1
 
 [play]
 battles = 64            # side by side
-rollout = 128           # decisions of each battle between two updates
+rollout = 512           # decisions of each battle between two updates
 length = 64             # decisions of a sequence
 mirror = 0.5            # of our seats, those that see their whole game mirrored
 swapped = 0.25          # of the games, those on popular decks with 1 to 3 cards swapped
@@ -39,28 +39,40 @@ kl_band = 1.5
 kl_stop = 0.03
 clip = 0.2
 value = 0.25
-entropy_act = 0.002
-entropy_card = 0.02
-entropy_tile = 0.004
-minibatch = 3000
+minibatch = 6000
 lanes = 3               # sequences at once: how much of the card's memory learning takes
 gradient_clip = 0.5
 warmup = 1_500_000      # decisions from which only the value learns
 warmup_rate = 3e-4
+
+[explore]               # the ordinary bonus for the entropy of each step of a move
+act = 0.002
+card = 0.02
+tile = 0.004
+act_most = 0.006        # it rises up to this while the entropy is below its floor
+card_most = 0.08
+tile_most = 0.016
+floor = 0.5             # of the level in the warm-up
+act_floor = 0           # an entropy to take instead, if above 0
+card_floor = 0
+tile_floor = 0
+step = 1.2
+lean_share = 0.25       # of the seats in games against itself: patient or eager all game long
+lean = 0.0              # added to or taken from the logit of acting
 
 [launch]                # KL(imitation || policy) a decision
 strength = 0.1
 decisions = 25_000_000  # over which it falls to exactly 0
 share = 0.25            # of our seats' games, those the imitation reads
 measure_every = 5_000_000   # after that, only to know how far it has moved
-measure_updates = 20
+measure_updates = 6
 
 [rules]
 promote_games = 400
 newest_games = 600
 promote_z = 3.09        # one-sided 99.9%, as it is looked at after every update
 plateau = 50_000_000
-plateau_cut = 0.5
+plateau_cut = 0.5       # of the rate's upper limit; nothing lowers exploration
 plateau_cuts = 2
 back_games = 300
 back_z = 2.326
@@ -69,7 +81,7 @@ back_cut = 0.5
 
 [keeping]
 save_minutes = 30
-report_updates = 10
+report_updates = 3
 
 [limits]
 target_c = 84

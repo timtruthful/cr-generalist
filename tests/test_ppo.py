@@ -24,11 +24,13 @@ from cr_generalist.ppo import (
     ask_reference,
     divergence,
     entropy,
+    freedom,
     make_batch,
     numbers,
     ppo_loss,
 )
 from cr_generalist.ppoconfig import (
+    Explore,
     Keeping,
     Launch,
     Learning,
@@ -47,9 +49,12 @@ CONFIG = PPOConfig(
     play=Play(battles=6, rollout=32, length=8, swapped=0.0, random=0.0, step_threads=2),
     opponents=ALONE,
     learning=Learning(minibatch=100, warmup=0),
+    explore=Explore(lean=0.8, lean_share=0.5),
     launch=Launch(decisions=10**6),
     keeping=Keeping(report_updates=2),
 )
+
+NONE = {"act": 0.0, "card": 0.0, "tile": 0.0}
 
 
 @pytest.fixture(autouse=True)
@@ -96,15 +101,22 @@ def test_the_learner_reads_what_the_player_saw():
     for roll in rolls:
         rows = roll.ours.shape[1]
         everything = [(k, row) for k in range(4) for row in range(rows)]
-        batch = make_batch(roll, everything, 8, roll.value, roll.value, la.actions, "cpu")
+        batch = make_batch(roll, everything, 8, roll.value, roll.value, la, "cpu")
         with torch.no_grad():
-            out = model.sequence(batch.obs, batch.mask, batch.state, batch.start, batch.enemy)
+            out = model.sequence(
+                batch.obs, batch.mask, batch.state, batch.start, batch.enemy, batch.lean
+            )
         apart = (out.policy.log_prob(batch.action) - batch.log_prob)[batch.ours].abs()
         assert float(apart.max()) < 1e-4
         assert float((out.value - batch.target)[batch.ours].abs().max()) < 1e-4
         seen["starts"] += int((roll.start & roll.ours)[1:].sum())
         seen["decisions"] += int(roll.ours.sum())
     assert seen["starts"] > 20 and seen["decisions"] > 700
+    leans = np.concatenate([r.lean for r in rolls])
+    assert np.unique(leans).tolist() == pytest.approx([-0.8, 0.0, 0.8])
+    ours_ = np.concatenate([r.ours for r in rolls])
+    both = ours_[:, ::2] & ours_[:, 1::2]
+    assert not leans[~np.repeat(both, 2, 1)].any(), "only in games against itself"
 
     ours = np.concatenate([r.ours for r in rolls])
     start = np.concatenate([r.start for r in rolls])
@@ -117,14 +129,15 @@ def test_the_learner_reads_what_the_player_saw():
                 state = model.initial_state(1)
             if not ours[t, row] or state is None:
                 continue
-            width = roll.observations[i].shape[1]
             obs = np.zeros((2, la.seat_ints), np.int32)
-            obs[0, :width] = roll.observations[i][row]
-            obs[1, :width] = roll.observations[i][row ^ 1]
+            for into, seen_ in zip(obs, (row, row ^ 1), strict=True):
+                shown = roll.observations[i].row(seen_)
+                into[: len(shown)] = shown
             mask = np.unpackbits(roll.masks[i, row], count=la.actions)
             with torch.no_grad():
                 out = model.step(torch.from_numpy(obs[:1]), torch.from_numpy(mask[None]), state,
-                                 None, torch.from_numpy(obs[1:]))  # fmt: skip
+                                 None, torch.from_numpy(obs[1:]),
+                                 torch.from_numpy(roll.lean[i, [row]]))  # fmt: skip
             state = out.state
             action = torch.tensor([roll.action[i, row]])
             assert float(out.policy.log_prob(action)) == pytest.approx(
@@ -153,7 +166,7 @@ def test_a_mirrored_seat_plays_the_mirrored_move():
         for place in range(6):
             raw, masks, actions = given[t * 6 + place]
             for s in (0, 1):
-                shown = roll.observations[t][2 * place + s]
+                shown = roll.observations[t].row(2 * place + s)
                 assert np.array_equal(shown, play.mirror.observations(raw[s][: len(shown)]))
                 back = play.mirror.actions(np.array([actions[s]]), raw[s][None])[0]
                 assert back == roll.action[t, 2 * place + s] or not roll.ours[t, 2 * place + s]
@@ -288,7 +301,7 @@ def test_the_value_alone_sees_the_enemy():
     play = player()
     roll = play.collect()
     model = play.model
-    batch = make_batch(roll, [(0, 0), (1, 1)], 8, roll.value, roll.value, model.layout.actions,
+    batch = make_batch(roll, [(0, 0), (1, 1)], 8, roll.value, roll.value, model.layout,
                        "cpu")  # fmt: skip
     with torch.no_grad():
         one = model.sequence(batch.obs, batch.mask, batch.state, batch.start, batch.enemy)
@@ -323,7 +336,7 @@ def test_the_tie_is_the_divergence_of_the_whole_move():
     roll = play.collect()
     model, reference = play.model, network(3)
     part = [(k, row) for k in range(4) for row in range(4)]
-    batch = make_batch(roll, part, 8, roll.value, roll.value, model.layout.actions, "cpu")
+    batch = make_batch(roll, part, 8, roll.value, roll.value, model.layout, "cpu")
     state = reference.initial_state(len(part))
     reads = (batch.read & batch.mask[..., 1:].bool().any(-1)).flatten()
     with torch.no_grad():
@@ -332,13 +345,58 @@ def test_the_tie_is_the_divergence_of_the_whole_move():
         generator, drawn = torch.Generator().manual_seed(0), []
         for _ in range(150):
             told, _ = ask_reference(reference, batch, state, generator)
-            _, sums, _ = ppo_loss(out, batch, CONFIG.learning, told, decisions=1.0)
+            _, sums, _ = ppo_loss(out, batch, CONFIG.learning, told, decisions=1.0, bonus=NONE)
             drawn.append(numbers(sums)["kl_imitation"])
         same, _ = ask_reference(model, batch, batch.state, generator)
-        _, sums, _ = ppo_loss(out, batch, CONFIG.learning, same, decisions=1.0)
+        _, sums, _ = ppo_loss(out, batch, CONFIG.learning, same, decisions=1.0, bonus=NONE)
     error = np.std(drawn) / math.sqrt(len(drawn))
     assert np.mean(drawn) == pytest.approx(exact, abs=4 * error + 1e-4) and exact > 0.05
     assert numbers(sums)["kl_imitation"] == pytest.approx(0, abs=1e-5)
+
+
+def test_a_bonus_raises_the_entropy():
+    """The levels are those of a new pass over the same decisions, only decisions with a choice
+    count, the lean of a game does not, and a higher bonus makes the network try more."""
+    play = player()
+    roll, model = play.collect(), play.model
+    part = [(k, row) for k in range(4) for row in range(12)]
+    batch = make_batch(roll, part, 8, roll.value, roll.value, model.layout, "cpu")
+    with torch.no_grad():
+        out = model.sequence(batch.obs, batch.mask, batch.state, batch.start, None, batch.lean)
+        plain = model.sequence(batch.obs, batch.mask, batch.state, batch.start)
+        taken, free = plain.policy.taken(batch.action), {}
+        ours = batch.ours.flatten()
+        (free, (can, choices, plays)) = freedom(out.policy.taken(batch.action), ours)
+    amounts = [0.0] * 6
+    for i in np.flatnonzero(ours.numpy()):
+        act = taken.act[i].exp()
+        if act[1] == 0:
+            continue
+        amounts[0] += float(-(act * act.log()).sum())
+        amounts[3] += 1
+        cards = taken.option[i].exp()
+        cards = cards[cards > 0]
+        if len(cards) > 1:
+            amounts[1] += float(act[1] * -(cards * cards.log()).sum())
+            amounts[4] += float(act[1])
+    for tiles, i in zip(taken.tiles.exp(), taken.where.tolist(), strict=True):
+        tiles = tiles[tiles > 0]
+        if ours[i] and len(tiles) > 1:
+            amounts[2] += float(-(tiles * tiles.log()).sum())
+            amounts[5] += 1
+    said = [*free.values(), can, choices, plays]
+    assert [float(x) for x in said] == pytest.approx(amounts, rel=1e-4)
+
+    level = {}
+    for bonus in (0.0, 1.0):
+        model = network()
+        learner = Learner(model, replace(CONFIG.learning, kl_stop=1e9))
+        for _ in range(6):
+            update = learner.update(roll, tower=0.1, discount=0.99, gae=0.95, rate=1e-3, length=8,
+                                    bonus=dict.fromkeys(NONE, bonus))  # fmt: skip
+        level[bonus] = numbers(update.sums)
+    for step in NONE:
+        assert level[1.0][f"entropy_{step}"] > level[0.0][f"entropy_{step}"], step
 
 
 def test_divergence_and_entropy():
@@ -358,7 +416,11 @@ def test_the_reference_keeps_its_own_memory():
         roll = play.collect()
         told = learner.read(reference, roll, 8, carried, lambda: None)
         for t in range(32):
-            obs = torch.from_numpy(roll.observations[t])
+            obs = np.zeros((12, play.layout.seat_ints), np.int32)
+            for row in range(12):
+                shown = roll.observations[t].row(row)
+                obs[row, : len(shown)] = shown
+            obs = torch.from_numpy(obs)
             mask = torch.from_numpy(np.unpackbits(roll.masks[t], axis=-1,
                                                   count=play.layout.actions))  # fmt: skip
             with torch.no_grad():
@@ -379,7 +441,7 @@ def test_an_update():
     assert len(set(flat)) == len(flat) and len(dealt) == round(roll.ours.sum() / 100)
     held = sum(roll.ours[k * 8 : k * 8 + 8, row].sum() for k, row in flat)
     assert held == roll.ours.sum(), "every decision of ours once"
-    settings = {"tower": 0.1, "discount": 0.99, "gae": 0.95, "length": 8, "tie": 0.1,
+    settings = {"tower": 0.1, "discount": 0.99, "gae": 0.95, "length": 8, "tie": 0.1, "bonus": NONE,
                 "reference": network(3),
                 "reference_state": play.model.initial_state(12)}  # fmt: skip
     before = [p.detach().clone() for p in play.model.parameters()]
@@ -387,6 +449,9 @@ def test_an_update():
     assert update.finite and update.steps == len(dealt) and update.ratio_error < 1e-4
     assert any(not torch.equal(a, b) for a, b in
                zip(before, play.model.parameters(), strict=True))  # fmt: skip
+
+    update = learner.update(play.collect(), rate=1e-3, **settings, wait=lambda: False)
+    assert update.steps == 1 and not update.early, "asked to stop, it ends this minibatch"
 
     learner.config = replace(learner.config, kl_stop=1e-9)  # the second minibatch is too far
     update = learner.update(play.collect(), rate=1e-3, **settings)
@@ -408,7 +473,7 @@ def test_only_the_value_learns_in_the_warm_up():
     roll, losses = play.collect(), []
     for _ in range(25):
         update = learner.update(roll, tower=0.1, discount=0.99, gae=0.95, rate=1e-2, length=8,
-                                warm_up=True)  # fmt: skip
+                                bonus=NONE, warm_up=True)  # fmt: skip
         losses.append(numbers(update.sums)["value_loss"])
     assert losses[-1] < 0.6 * losses[0], losses
     changed = {k.split(".")[0] for k, v in play.model.state_dict().items()
@@ -543,6 +608,10 @@ def test_a_run_stops_and_goes_on(tmp_path):
     assert "the warm-up is over" in record and "start.pt" in record and str(tmp_path) not in record
     assert run.league.versions[0]["decisions"] >= 800
     assert (folder / run.league.best["file"]).exists() and run.cards_then
+    assert (
+        "The entropy of each step, and its floor: act" in record
+        and min(run.league.levels.values()) > 0
+    )
     status = (folder / "status.txt").read_text(encoding="utf-8")
     assert "stopped (2,000 decisions done)" in status and "imitation: tied with strength" in status
     curves = rows(folder)
@@ -638,7 +707,7 @@ def test_after_three_plateaus_it_says_so_and_goes_on(tmp_path):
         run._round()
     run.close()
     assert (folder / "decision-needed.txt").exists() and not (folder / "pause").exists()
-    assert run.league.cut == 0.25 and run.league.entropy == 0.25
+    assert run.league.cut == 0.25
 
 
 def test_the_tie_to_imitation_ends(tmp_path):

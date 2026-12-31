@@ -453,7 +453,12 @@ def test_an_update():
     update = learner.update(play.collect(), rate=1e-3, **settings, wait=lambda: False)
     assert update.steps == 1 and not update.early, "asked to stop, it ends this minibatch"
 
-    learner.config = replace(learner.config, kl_stop=1e-9)  # the second minibatch is too far
+    learner.config = replace(learner.config, minibatch=10**9)
+    update = learner.update(play.collect(), rate=1e-3, **settings)
+    assert update.steps == 1 and update.kl > 0, "measured after the step, or it would be 0"
+
+    small = CONFIG.learning.minibatch  # and now the second one is too far
+    learner.config = replace(learner.config, minibatch=small, kl_stop=1e-9)
     update = learner.update(play.collect(), rate=1e-3, **settings)
     assert update.early and update.steps < len(dealt)
 

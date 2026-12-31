@@ -235,7 +235,7 @@ class Update:
     the player's. More than rounding means that the learner does not read what the player saw"""
     norm: float
     kl: float
-    """to the policy that played, in the last minibatch: after all steps but one"""
+    """to the policy that played, once the update is done, on a sample of the round"""
     explained: float
     """share of the variance of the returns the player's value had foreseen"""
 
@@ -399,9 +399,26 @@ class Learner:
             if not go_on:
                 break
         self.optimizer.zero_grad(set_to_none=True)
+        if update.finite and not warm_up:
+            update.kl = self._apart(roll, length)
         self.model.eval()
         update.norm /= max(update.steps, 1)
         return update
+
+    @torch.no_grad()
+    def _apart(self, roll: Rollout, length: int, sequences: int = 24) -> float:
+        """The KL of what is played now to what was played, estimated on some sequences."""
+        nothing, apart, ours = np.zeros_like(roll.value), 0.0, 0
+        used = self.minibatches(roll, length)[0][:sequences]
+        for first in range(0, len(used), self.config.lanes):
+            batch = make_batch(roll, used[first : first + self.config.lanes], length, nothing,
+                               nothing, self.model.layout, self.device)  # fmt: skip
+            out = self.model.sequence(batch.obs, batch.mask, batch.state, batch.start, None,
+                                      batch.lean)  # fmt: skip
+            log_ratio = (out.policy.log_prob(batch.action) - batch.log_prob)[batch.ours]
+            apart += float((log_ratio.exp() - 1 - log_ratio).sum())
+            ours += int(batch.ours.sum())
+        return apart / max(ours, 1)
 
     def _loss(self, batch: Batch, told, warm_up: bool, *, decisions: float, **more):
         out = self.model.sequence(

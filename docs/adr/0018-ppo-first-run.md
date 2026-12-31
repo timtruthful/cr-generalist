@@ -9,7 +9,7 @@ Completes [0004](0004-ppo-after-imitation.md), which left the reward, the closen
 
 The first version ([0016](0016-first-version.md)) only copies its teachers and stays below most of them: it wins 2 to 12% of its games against six of the seven, 40% against the weakest.
 
-**The intent.** This is not fine-tuning a finished model. Imitation was a starting point. The goal is the best model possible, where more compute means a better model, and it should learn all the fundamentals itself, even those its teachers lacked. So nothing ties it to the teachers for good, and the run has no planned end.
+**The intent.** This is not fine-tuning a finished model. Imitation was a starting point. The goal is the best model possible, where more compute means a better model, and it should learn all the fundamentals itself, even those its teachers lacked. So nothing ties it to the teachers for good, it keeps trying other things (when to wait, which card, where), and the run has no planned end.
 
 **The means** are one GTX 1650 for now: about 21 million learned decisions a day. The design must also carry to a bigger computer.
 
@@ -46,11 +46,19 @@ A bot is drawn with weight max(w(1 - w), 0.03), where w is our recent score agai
 
 ### Learning
 
-- One pass over each rollout of 128 decisions a battle, in sequences of 64 that start from the memory the player had there. An unchanged network gives each move exactly the chance the player gave it.
+- One pass over each round of 512 decisions a battle, about 65 finished games, in sequences of 64 that start from the memory the player had there. An unchanged network gives each move exactly the chance the player gave it.
 - Adam without weight decay. The rate is as high as stays stable: it starts at 1e-4 and is steered by the KL to the policy that played, aiming at 0.01 an update, between 3e-5 and 3e-4. An update ends early above 0.03.
 - PPO clip 0.2, gradient clip 0.5, value loss 0.25. The value sees the enemy's hand and elixir ([0012](0012-training-only-privileged-value.md)).
-- Entropy bonus, to keep it trying what the teachers rarely did: card 0.02, tile 0.004, act 0.002.
 - Stat hiding is off, as it would make the learner differ from the player. Half of our seats see their whole game mirrored, so mirroring costs nothing and stays exact.
+
+### Exploring
+
+- **A small bonus for the entropy of each step**, to keep it trying what the teachers rarely did: card 0.02, tile 0.004, act 0.002.
+- **A floor under it.** The reward has nothing for variety, and the network must be free to become sure where its results justify it. Only while a step's entropy is below half its level in the warm-up does its bonus rise, up to 0.08, 0.016 and 0.006. Above the floor it goes back to the ordinary one. The levels count decisions with a real choice only.
+- **Nothing lowers exploration by itself.** Lowering a floor as the network gets stronger is a person's decision.
+- **Waiting or acting is explored by whole games too.** A random press at a single moment mostly just spends elixir and never shows what saving up is worth. So in a quarter of the seats in games against itself, the network leans towards waiting or towards acting for the whole game: one number added to the logit of acting. The learner adds the same, so each move keeps its exact chance. Games against other versions and bots never lean, so scores stay clean.
+
+An average can hide one card being given up, so the status also names the cards played least compared with the start.
 
 ### How it changes over time
 
@@ -61,7 +69,7 @@ A bot is drawn with weight max(w(1 - w), 0.03), where w is our recent score agai
 These rules read only the training games:
 
 - **Promotion.** The latest becomes the best once it has at least 400 games against the best since the last promotion, and the one-sided 99.9% lower bound of its score in the newest 600 is above 50%. It joins the older versions and the tower bonus shrinks. Nothing else changes: a promotion is a measuring mark and a safe point to go back to.
-- **Plateau.** 50 million decisions without a promotion halve the rate's upper limit and the entropy bonuses of card and tile, twice at most. After a third it says so, goes on, and a person decides.
+- **Plateau.** 50 million decisions without a promotion halve the rate's upper limit, twice at most. Exploration stays as it is. After a third it says so, goes on, and a person decides.
 - **Going back.** A dip is allowed, since relearning a habit can cost strength for a while. Only when the 99% upper bound against the best is under 35% over 300 games, or a loss is not finite, does it return to the best with half the rate. The second time without a promotion in between it stops.
 
 ### Measuring
@@ -76,7 +84,7 @@ No separate games are played automatically. Win rates against all bots, the held
 
 ## Left out on purpose
 
-- Search: the next step. It needs a value that has learned from our own games first.
+- Search, in play or in training: a later pass on top of this run's network. It needs a value that has learned from our own games, and it would take computing time from the games that teach it.
 - Starting from nothing: on this computer it would spend weeks relearning what imitation gives in a day.
 - Practice from chosen positions in the middle of games, and opponents trained only to beat us: candidates once self-play gains flatten.
 - New cards and a bigger network: later, on top of this.

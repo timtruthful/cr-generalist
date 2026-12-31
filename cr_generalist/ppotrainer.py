@@ -458,9 +458,7 @@ class PPOTrainer:
     def _report(self) -> None:
         league, tally = self.league, self.play.tally
         rounds, self.kinds = self.kinds, []
-        seats = max(tally["decisions"] / 950, 1e-9)  # games of one seat, as they usually last
-        if tally["our_seats"]:
-            seats = tally["our_seats"]
+        seats = tally["our_seats"] or math.nan
         self.last = {
             **{k: mean([r[k] for r in rounds]) for k in rounds[0]},
             **numbers(self.sums),

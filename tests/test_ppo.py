@@ -260,6 +260,30 @@ def test_decks_come_in_their_shares(monkeypatch):
     assert Decks(1, 7, real, facts).next(False).seed not in seeds
 
 
+def test_cards_are_counted_by_finished_games():
+    play = player()
+    played, given = np.zeros(12), []
+    finished = play._finished
+
+    def ended(place, won):
+        ours = play.seated[place].ours
+        given.append(sum(played[2 * place + s] for s in (0, 1) if ours[s]))
+        played[2 * place : 2 * place + 2] = 0
+        finished(place, won)
+
+    count = play._count
+
+    def counted(raw, ours, action):
+        played[:] += ours & (action > 0) & (action < play.layout.first_ability)
+        count(raw, ours, action)
+
+    play._finished, play._count = ended, counted
+    play.collect()
+    play.collect()
+    assert play.tally["cards"] == sum(given) > 0 and play.tally["games"] == len(given) > 10
+    assert sum(play.cards.values()) == sum(given) + sum(played), "the shares count every play"
+
+
 def test_the_value_alone_sees_the_enemy():
     play = player()
     roll = play.collect()

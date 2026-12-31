@@ -212,7 +212,9 @@ class SelfPlay:
         """whether the imitation reads some of the games that start now"""
         self.discarded: Counter = Counter()
         self.tally: Counter = Counter()
-        """sums over our seats since the trainer last took them"""
+        """sums over our seats' games that ended since the trainer last took them"""
+        self.so_far = {name: np.zeros(2 * count) for name in ("cards", "abilities", "wasted")}
+        """the same of each seat's game in play"""
         self.cards: Counter = Counter()
         self.spent: Counter = Counter()
         """seconds, by what they went to"""
@@ -254,6 +256,8 @@ class SelfPlay:
         seated.lead = float(self.towers.lead(battle.observations[0, 0]))
         self.seated[place] = seated
         self.start[2 * place : 2 * place + 2] = True
+        for amounts in self.so_far.values():
+            amounts[2 * place : 2 * place + 2] = 0
         if kind == "bots":
             self.bots.begin(place, ours.index(False), who, game, battle)
         elif who is not None and who not in self.versions:
@@ -458,6 +462,8 @@ class SelfPlay:
         self.league.record(seated.kind, seated.who, (sign * won + 1) / 2, counts=seated.counts)
         self.tally["games"] += 1
         self.tally["our_seats"] += sum(seated.ours)
+        for name, amounts in self.so_far.items():
+            self.tally[name] += float(amounts[2 * place : 2 * place + 2][list(seated.ours)].sum())
         # What the game gave from each decision on, beside what the value said of it then.
         ahead, c, tower = sign * won, self.config.reward, self.league.tower
         for i in range(len(seated.leads) - 1, -1, -1):
@@ -470,11 +476,10 @@ class SelfPlay:
 
     def _count(self, raw: np.ndarray, ours: np.ndarray, action: np.ndarray) -> None:
         la = self.layout
-        self.tally["decisions"] += int(ours.sum())
-        self.tally["wasted"] += float(wasted_elixir(raw[ours], la).sum())
         played = ours & (action > 0) & (action < la.first_ability)
-        self.tally["abilities"] += int((ours & (action >= la.first_ability)).sum())
-        self.tally["cards"] += int(played.sum())
+        self.so_far["wasted"][ours] += wasted_elixir(raw[ours], la)
+        self.so_far["abilities"] += ours & (action >= la.first_ability)
+        self.so_far["cards"] += played
         rows = np.flatnonzero(played)
         slot = (action[rows] - 1) // la.tiles
         names = raw[rows][:, list(la.header["hand_card"])][np.arange(len(rows)), slot]

@@ -2,9 +2,15 @@
 
 One policy that plays any Clash Royale deck against any deck, in the [crforge](https://github.com/voonhous/crforge) simulator: imitation first, then reinforcement learning.
 
-The design is recorded in [docs/adr](docs/adr). What exists so far is the card table, the observation encoder, the network, left-right mirroring, the generator of teacher games, the training that imitates them, and the PPO training that goes on from there with games of its own. The first imitation run is finished ([its record](docs/runs/2026-12-29-imitation.md)); no weights are published yet.
+The design is recorded in [docs/adr](docs/adr), every run and evaluation in [docs/runs](docs/runs/README.md). [How we work](docs/how-we-work.md) goes through the steps from recorded games to a run under way, and [ops](ops) has the scripts and configs that started, watched and checked our runs.
 
-Work is tracked in this repository's issues and pull requests.
+What exists so far is the card table, the observation encoder, the network, left-right mirroring, the generator of teacher games, the training that imitates them, the PPO training that goes on from there with games of its own, and the measuring of win rates.
+
+- **The first imitation run is finished** ([record](docs/runs/2026-12-29-imitation.md)). Its network wins 2 to 40% against its seven teachers and 52% against a bot it never learned from ([record](docs/runs/2026-12-31-win-rates.md)), and has a rating of 934 on TowerBench, 95% interval 879 to 989 ([record](docs/runs/2026-12-31-towerbench.md)).
+- **The first PPO run is under way** since 31 December 2026 ([record](docs/runs/2026-12-31-ppo.md)).
+- **No weights are published yet.**
+
+Work is tracked in this repository's [issues](https://github.com/timtruthful/cr-generalist/issues) and pull requests.
 
 ## Usage
 
@@ -149,5 +155,7 @@ python scripts/win_rate.py opponents.toml --opponent my-bot --weights runs/first
 - **More games are added, never mixed.** Results are kept apart for each opponent, weights and playing rule. Only what happened in a game is kept, not its observations, so training cannot read it.
 
 `cr_generalist/player.py` is the network behind the same `Teacher` interface as the bots.
+
+The bots we learned from, play against and measure with are other people's work; [docs/runs](docs/runs/README.md) names them with their licences. The held-out one is Buttercup by B).
 
 For simulator research only. Not affiliated with or endorsed by Supercell.

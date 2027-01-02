@@ -1,0 +1,25 @@
+# History, not maintained: see docs/runs/2026-12-31-win-rates.md
+# The playing rules against each other: our own network at temperature 1 as the opponent.
+[run]
+games = 0          # play.sh says how many
+seed = 16          # not one of the recordings' (1 and 2): the network never saw these battles
+output = "/out"
+crforge = "v16.635.13-range-16.635.10-16.635.13"
+data_version = "16.635.8"
+battles = 8
+threads = 1
+[limits]
+hot_c = false
+cool_c = 82
+target_c = 84
+nice = 0           # play.sh does it
+free_gb = 5
+[[teachers]]
+name = "itself-t1"
+open = "cr_generalist.player:make"
+weights = "/ours/weights-0002500.pt"
+temperature = 1.0
+probabilities = true
+license = "ours"
+rating = 0
+args = { act_temperature = 1.0, device = "cpu", threads = 1 }

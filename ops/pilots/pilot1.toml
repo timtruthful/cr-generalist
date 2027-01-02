@@ -1,0 +1,81 @@
+# History, not maintained: see docs/runs/2026-12-31-ppo-pilots.md
+# The PPO run (docs/adr/0018). Each number is explained in cr_generalist/ppoconfig.py.
+
+seed = 1
+
+[play]
+battles = 96            # side by side
+rollout = 128           # decisions of each battle between two updates
+length = 64             # decisions of a sequence
+mirror = 0.5            # of our seats, those that see their whole game mirrored
+swapped = 0.25          # of the games, those on popular decks with 1 to 3 cards swapped
+random = 0.15           # of the games, those on two random decks; never against bots
+step_threads = 2
+bot_processes = 4
+bot_threads = 1
+
+[opponents]             # shares of the games
+itself = 0.60
+best = 0.10             # also the promotion test
+older = 0.10
+bots = 0.20
+least_weight = 0.03     # a bot is chosen by max(w(1 - w), this), w our recent score against it
+recent_games = 200
+older_turn = 20
+
+[reward]                # 1 for a win, -1 for a loss
+tower = 0.1             # a tower's full hit points: at most 0.3 a game
+fade = 0.7              # at each promotion
+least = 0.05            # dropped once a game can give no more than this
+discount = 0.9995
+gae = 0.98
+
+[learning]
+rate = 1e-4             # at the start, then steered by the KL to the policy that played
+rate_least = 3e-5
+rate_most = 3e-4
+rate_step = 1.2
+kl_aim = 0.01
+kl_band = 1.5
+kl_stop = 0.03
+clip = 0.2
+value = 0.25
+entropy_act = 0.002
+entropy_card = 0.02
+entropy_tile = 0.004
+minibatch = 3000
+lanes = 3               # sequences at once: how much of the card's memory learning takes
+gradient_clip = 0.5
+warmup = 200_000
+warmup_rate = 3e-4
+
+[launch]                # KL(imitation || policy) a decision
+strength = 0.1
+decisions = 300_000
+share = 0.25            # of our seats' games, those the imitation reads
+measure_every = 150_000
+measure_updates = 10
+
+[rules]
+promote_games = 400
+newest_games = 600
+promote_z = 3.09        # one-sided 99.9%, as it is looked at after every update
+plateau = 50_000_000
+plateau_cut = 0.5
+plateau_cuts = 2
+back_games = 300
+back_z = 2.326
+back_below = 0.35
+back_cut = 0.5
+
+[keeping]
+save_minutes = 10
+report_updates = 3
+
+[limits]
+target_c = 84
+hot_c = 88
+cool_c = 82
+work_share = 1.0
+nice = 10
+free_gb = 30

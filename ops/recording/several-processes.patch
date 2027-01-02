@@ -1,0 +1,122 @@
+diff --git a/cr_generalist/generate.py b/cr_generalist/generate.py
+index 5a022a2..1247a0c 100644
+--- a/cr_generalist/generate.py
++++ b/cr_generalist/generate.py
+@@ -76,6 +76,10 @@ class Config:
+     """played side by side: more is faster on a GPU, and loses more when the run is killed"""
+     threads: int = 3
+     """for the teachers' libraries that ask OMP_NUM_THREADS"""
++    part: int = 0
++    parts: int = 1
++    """this process plays every ``parts``-th game, from ``part`` on; the others write to the same
++    folder. Which games there are does not depend on it"""
+     mix: Mix = field(default_factory=Mix)
+     limits: Limits = field(default_factory=Limits)
+ 
+@@ -290,9 +294,11 @@ class Generator:
+                     "changed): give this run its own folder"
+                 )
+         else:
+-            _write_text(path, json.dumps(manifest, indent=1))
++            _write_text(path, json.dumps(manifest, indent=1), f".{self.config.part}.part")
+         for part in self.folder.glob("*.part"):
+-            part.unlink()
++            index = part.stem.rpartition("-")[2]
++            if index.isdigit() and int(index) % self.config.parts == self.config.part:
++                part.unlink()  # another process may be writing its own
+ 
+     def _missing(self) -> deque[tuple[ScheduledGame, int]]:
+         """The games still to play, each with the attempt it is on."""
+@@ -306,6 +312,8 @@ class Generator:
+                 except json.JSONDecodeError:
+                     pass  # cut short by a kill
+         games = self.schedule.games(self.config.games)
++        games = [g for g in games if g.index % self.config.parts == self.config.part]
++        self.share = len(games)
+         self.done_before = sum(game.id in done for game in games)
+         self.given_up = sum(failed[g.id] >= ATTEMPTS and g.id not in done for g in games)
+         return deque(
+@@ -320,7 +328,7 @@ class Generator:
+         """Plays what is missing. The number of games written."""
+         self._open_folder()
+         self.todo = self._missing()
+-        self.say(f"{self.done_before} of {self.config.games} games are there, "
++        self.say(f"{self.done_before} of {self.share} games are there, "
+                  f"{len(self.todo)} to play, {self.given_up} given up")  # fmt: skip
+         self._started = time.monotonic()
+         self._tell(force=True)
+@@ -338,7 +346,8 @@ class Generator:
+                 if rows:
+                     self.say(f"{name}: {seconds / rows * 1000:.1f} ms a decision, "
+                              f"{seconds:.0f} s in all")  # fmt: skip
+-            self.pace.close()
++            if self.config.parts == 1:  # else the start script removes it, once all have obeyed
++                self.pace.close()
+         return self.finished
+ 
+     def _busy(self) -> bool:
+@@ -528,7 +537,7 @@ class Generator:
+ 
+     def status(self, ended: str | None = None) -> str:
+         done = self.done_before + self.finished
+-        total = self.config.games - self.given_up
++        total = self.share - self.given_up
+         worked = max(time.monotonic() - self._started - self.pace.idle_seconds, 1e-3) / 3600
+         under_way = (
+             sum(len(live.seats[0].actions) for live in self.live if live.game) / USUAL_DECISIONS
+@@ -538,7 +547,7 @@ class Generator:
+             "playing")  # fmt: skip
+         parts = [
+             time.strftime("%Y-%m-%d %H:%M:%S"), state,
+-            f"{done}/{self.config.games} games ({done / max(self.config.games, 1):.1%})",
++            f"{done}/{self.share} games ({done / max(self.share, 1):.1%})",
+             f"{self.discarded} discarded", f"{speed:.0f} games/h",
+             "GPU not read" if self.pace.degrees is None else f"GPU {self.pace.degrees:.0f} C",
+         ]  # fmt: skip
+@@ -552,12 +561,13 @@ class Generator:
+         if force or time.monotonic() - self._told >= 60:
+             self._told = time.monotonic()
+             line = self.status(ended)
+-            _write_text(self.folder / "status.txt", line + "\n")
++            name = "status.txt" if self.config.parts == 1 else f"status-{self.config.part}.txt"
++            _write_text(self.folder / name, line + "\n")
+             self.say(line)
+ 
+ 
+-def _write_text(path: Path, text: str) -> None:
+-    part = path.with_suffix(".part")
++def _write_text(path: Path, text: str, suffix: str = ".part") -> None:
++    part = path.with_suffix(suffix)
+     part.write_text(text, encoding="utf-8")
+     os.replace(part, path)
+ 
+diff --git a/scripts/generate_games.py b/scripts/generate_games.py
+index 636ebb9..85ffef3 100644
+--- a/scripts/generate_games.py
++++ b/scripts/generate_games.py
+@@ -29,6 +29,7 @@ def main() -> int:
+     parser.add_argument("config", type=Path)
+     parser.add_argument("--games", type=int, help="play only so many games of the schedule")
+     parser.add_argument("--output", type=Path, help="another folder than the config's")
++    parser.add_argument("--part", default="0/1", help="i/n: play every n-th game, from i on")
+     parser.add_argument("--plan", action="store_true", help="print the coverage and play nothing")
+     args = parser.parse_args()
+ 
+@@ -37,6 +38,8 @@ def main() -> int:
+     config = Config.read(args.config)
+     if args.games is not None:
+         config = replace(config, games=args.games)
++    part, parts = map(int, args.part.split("/"))
++    config = replace(config, part=part, parts=parts)
+     if args.output is not None:
+         config = replace(config, output=args.output.resolve())
+     os.environ["OMP_NUM_THREADS"] = str(config.threads)
+@@ -49,7 +52,7 @@ def main() -> int:
+         print(coverage(schedule.games(config.games), schedule.cards))
+         return 0
+     config.output.mkdir(parents=True, exist_ok=True)
+-    with open(config.output / ".lock", "w") as lock:
++    with open(config.output / (".lock" if parts == 1 else f".lock-{part}"), "w") as lock:
+         try:
+             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+         except BlockingIOError:

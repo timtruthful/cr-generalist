@@ -1,0 +1,15 @@
+--- a/cr_generalist/tables.py
++++ b/cr_generalist/tables.py
+@@ -174,6 +174,12 @@
+     def buff_damage(self, buff: Row) -> tuple[int, int, int]:
+         """A buff's damage over time: per hit, per hit on a crown tower, and ms between hits."""
+         frequency = buff.int("HitFrequency")
++        typed = buff.get("Damage")
++        if isinstance(typed, dict):  # client 17 writes the amount of one hit, not of a second
++            base = int(typed.get("BaseDamage") or 0)
++            tower = typed.get("TowerDamage")
++            tower = base if tower is None else int(tower)
++            return self.card_scale(base, buff), self.card_scale(tower, buff), frequency
+         second = self.card_scale(buff.int("DamagePerSecond"), buff)
+         if 1 <= frequency <= 1000:
+             step = 1000 // frequency

@@ -1,0 +1,100 @@
+# History, not maintained: see docs/runs/2026-12-28-second-recording.md
+# The second recording: the teachers of the first run and the new ones of 27 December 2026. Games are added to the first run's 20,000, not mixed into them.
+[run]
+games = 8000
+seed = 2
+output = "/out"
+crforge = "v16.635.13-range-16.635.10-16.635.13"
+data_version = "16.635.8"
+battles = 32
+threads = 1
+[mix]
+swapped = 0.2
+more_random = 0.2
+temperature_factor = 2.0
+half_rating = 100
+least_share = 0.05
+[limits]
+hot_c = 88
+cool_c = 82
+target_c = 84
+work_share = 1.0
+nice = 10
+free_gb = 30
+[[teachers]]
+name = "golemsmash-v1"
+path = "/adapters"
+open = "golem_teacher:make"
+weights = "/weights/golemsmash/model.onnx"
+temperature = 0.25
+probabilities = true
+license = "MIT"
+rating = 1536
+ratings = { royal-hogs = 1547, minion-giant = 1605, bridge-spam = 1664, x-bow = 1449, elixir-golem = 1440, goblin-drill = 1522, lava-hound = 1628, electro-giant = 1557, graveyard = 1475, royal-giant = 1483, golem = 1562, bait = 1483, balloon = 1655, hog-rider = 1406, mortar = 1546, giant = 1503 }
+args = { device = "cuda", batch = 32, threads = 1 }
+[[teachers]]
+name = "golemsmash-v2"
+path = "/adapters"
+open = "golem_teacher:make"
+weights = "/weights/golemsmash/golemsmash_v2.onnx"
+temperature = 0.25
+probabilities = true
+license = "MIT"
+rating = 1532
+ratings = { royal-hogs = 1560, minion-giant = 1621, bridge-spam = 1644, x-bow = 1447, elixir-golem = 1459, goblin-drill = 1487, lava-hound = 1560, electro-giant = 1554, graveyard = 1541, royal-giant = 1489, golem = 1626, bait = 1476, balloon = 1447, hog-rider = 1438, mortar = 1590, giant = 1429 }
+args = { device = "cuda", batch = 32, threads = 1, vocabulary = "17.456.261210" }
+[[teachers]]
+name = "kylmaro"
+path = "/adapters"
+open = "planc_teacher:make"
+weights = "/weights/kylmaro/Kylmaro-PlanC-u280.pt"
+temperature = 1.0
+probabilities = true
+license = "MITNC-1.0 (derived from Plan C; its author states MIT)"
+rating = 1411
+ratings = { royal-hogs = 1411, minion-giant = 1439, bridge-spam = 1476, x-bow = 1342, elixir-golem = 1304, goblin-drill = 1415, lava-hound = 1405, electro-giant = 1429, graveyard = 1528, royal-giant = 1414, golem = 1462, bait = 1413, balloon = 1433, hog-rider = 1348, mortar = 1441, giant = 1357 }
+args = { device = "cuda", batch = 32, threads = 1, rule = "sample", half = false }
+[[teachers]]
+name = "plan-c"
+path = "/adapters"
+open = "planc_teacher:make"
+weights = "/weights/kylmaro/PlanC-EntityV2-106780410.pt"
+temperature = 1.0
+probabilities = true
+license = "MITNC-1.0"
+rating = 1391
+ratings = { royal-hogs = 1341, minion-giant = 1342, bridge-spam = 1493, x-bow = 1344, elixir-golem = 1308, goblin-drill = 1356, lava-hound = 1398, electro-giant = 1419, graveyard = 1479, royal-giant = 1415, golem = 1494, bait = 1348, balloon = 1388, hog-rider = 1304, mortar = 1607, giant = 1372 }
+args = { device = "cuda", batch = 32, threads = 1, rule = "sample", half = false }
+[[teachers]]
+name = "royalefish-v3634"
+path = "/adapters"
+open = "rf_teacher:make"
+weights = "/bots/RoyaleFish/models/H-minion-giant-28-lightning-v3634.pt"
+temperature = 0.5
+probabilities = true
+license = "Apache-2.0"
+rating = 1205
+ratings = { royal-hogs = 1137, minion-giant = 1172, bridge-spam = 1326, x-bow = 1107, elixir-golem = 1237, goblin-drill = 1126, lava-hound = 1174, electro-giant = 1246, graveyard = 1234, royal-giant = 1141, golem = 1250, bait = 1143, balloon = 1184, hog-rider = 1069, mortar = 1287, giant = 1246 }
+args = { threads = 1 }
+[[teachers]]
+name = "mastermind-v1"
+path = "/adapters"
+open = "mm_teacher:make"
+weights = "/newbots/mastermind-v1/weights/mastermind_v1.pt"
+temperature = 0.25
+probabilities = true
+license = "AGPL-3.0-only"
+rating = 1792
+ratings = { royal-hogs = 1804, minion-giant = 1910, bridge-spam = 1821, x-bow = 1660, elixir-golem = 1721, goblin-drill = 1825, lava-hound = 1742, electro-giant = 1683, graveyard = 1699, royal-giant = 1832, golem = 1700, bait = 1692, balloon = 1719, hog-rider = 1623, mortar = 1727 }
+args = { device = "cuda", batch = 32, threads = 1 }
+[[teachers]]
+name = "ss-babaaini"
+path = "/adapters"
+open = "ss_teacher:make"
+weights = "/newbots/ss-babaaini/Ss-babaaini.onnx"
+temperature = 0.25
+probabilities = true
+license = "CC BY-NC 4.0"
+rating = 1716
+ratings = { royal-hogs = 1753, minion-giant = 1742, bridge-spam = 1835, x-bow = 1685, elixir-golem = 1661, goblin-drill = 1632, lava-hound = 1719, electro-giant = 1703, graveyard = 1789, royal-giant = 1713, golem = 1634, bait = 1771, balloon = 1769, hog-rider = 1580, mortar = 1723 }
+args = { device = "cuda", batch = 32, threads = 1, delay = 0, scale = "king_ratio" }
